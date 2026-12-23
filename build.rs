@@ -4,7 +4,10 @@
     reason = "the build script only needs the clap command tree"
 )]
 
-use std::{env, fs, io, path::PathBuf};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 use clap::{CommandFactory, ValueEnum};
 use clap_complete::{Shell, generate_to};
@@ -22,12 +25,21 @@ fn main() -> io::Result<()> {
     let out_dir = env::var_os("OUT_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "OUT_DIR is not set"))?;
-    let target_dir = out_dir
+    // OUT_DIR is `<profile>/build/gq-<hash>/out`, or
+    // `<profile>/build/gq/<hash>/out` in newer Cargo: look for `build` instead
+    // of counting levels.
+    let profile_dir = out_dir
         .ancestors()
-        .nth(3)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cannot locate target directory"))?;
-    let completions = target_dir.join("completions");
-    let man_dir = target_dir.join("man");
+        .find(|dir| dir.ends_with("build"))
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "cannot locate the profile directory",
+            )
+        })?;
+    let completions = profile_dir.join("completions");
+    let man_dir = profile_dir.join("man");
     fs::create_dir_all(&completions)?;
     fs::create_dir_all(&man_dir)?;
 
