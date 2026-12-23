@@ -104,6 +104,21 @@ fn list_names_the_job_that_holds_a_card() -> Result<()> {
 }
 
 #[test]
+fn refuses_a_queue_that_depends_on_the_directory() -> Result<()> {
+    let dir = TempDir::new("relative-queue")?;
+    let stub = write_stub(&dir, &[(0, false)], &[])?;
+    for variable in ["GQ_STATE_DIR", "GQ_RUNTIME_DIR"] {
+        for args in [&["run", "--", "true"][..], &["status"]] {
+            let output = gq(&stub).env(variable, "queue").args(args).output()?;
+            assert_eq!(code(&output), 1, "{variable} {args:?}");
+            let expected = format!("Error: {variable} must be an absolute path\n");
+            assert_eq!(text(&output.stderr), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn cards_stay_reserved_while_the_command_outlives_a_killed_gq() -> Result<()> {
     let dir = TempDir::new("killed-gq")?;
     let stub = write_stub(&dir, &[(0, false)], &[])?;

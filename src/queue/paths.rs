@@ -5,7 +5,7 @@ use std::{
     fs::{self, DirBuilder},
     io,
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -16,14 +16,12 @@ use crate::dirs;
 /// The directory with this user's jobs on this host. Home directories are
 /// often shared between hosts, but cards are not.
 pub fn state() -> Result<PathBuf> {
-    let base = match env::var_os("GQ_STATE_DIR").filter(|dir| !dir.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
+    let base = match configured("GQ_STATE_DIR")? {
+        Some(dir) => dir,
         None => dirs::xdg("XDG_STATE_HOME", ".local/state")
             .context("cannot locate the job queue; set HOME or GQ_STATE_DIR")?
             .join("gq"),
     };
-    let base = path::absolute(&base)
-        .with_context(|| format!("cannot resolve the job queue path {}", base.display()))?;
     let host = uname().nodename().to_string_lossy().into_owned();
     Ok(base.join(if host.is_empty() { "localhost" } else { &host }))
 }
@@ -33,12 +31,24 @@ pub fn state() -> Result<PathBuf> {
 /// It is on a local disk, as locks on network file systems are unreliable, and
 /// not in `XDG_RUNTIME_DIR`, which disappears when the user logs out. `TMPDIR`
 /// is ignored because all processes must agree on one place.
-pub fn locks(state: &Path) -> PathBuf {
-    let base = env::var_os("GQ_RUNTIME_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    base.join(format!("gq-{}", getuid().as_raw()))
-        .join(state.strip_prefix("/").unwrap_or(state))
+pub fn locks(state: &Path) -> Result<PathBuf> {
+    let base = configured("GQ_RUNTIME_DIR")?.unwrap_or_else(|| PathBuf::from("/tmp"));
+    Ok(base
+        .join(format!("gq-{}", getuid().as_raw()))
+        .join(state.strip_prefix("/").unwrap_or(state)))
+}
+
+/// The directory that `variable` names, if it is set.
+fn configured(variable: &str) -> Result<Option<PathBuf>> {
+    let dir = env::var_os(variable).filter(|dir| !dir.is_empty());
+    let dir = dir.map(PathBuf::from);
+    // A relative path would lead gq to another queue in every directory, and
+    // two queues do not know about each other's jobs.
+    ensure!(
+        dir.as_ref().is_none_or(|dir| dir.is_absolute()),
+        "{variable} must be an absolute path"
+    );
+    Ok(dir)
 }
 
 /// Creates `path` and its missing parents for this user alone.

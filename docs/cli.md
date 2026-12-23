@@ -230,6 +230,8 @@ A running child inherits gq's standard input, output, and error.
 | `RUST_LOG`       | unset                | Overrides the log level unless `--quiet` is set.                                                           |
 | `NO_COLOR`       | unset                | Disables color.                                                                                            |
 
+`GQ_STATE_DIR` and `GQ_RUNTIME_DIR` must be absolute paths.
+
 ## Logging
 
 Logs are written to stderr with timestamps and levels.

@@ -110,7 +110,7 @@ impl Queue {
         let state = paths::state()?;
         // Different spellings of one directory must lead to the same locks.
         let state = fs::canonicalize(&state).unwrap_or(state);
-        let locks = paths::locks(&state);
+        let locks = paths::locks(&state)?;
         Ok(Self { state, locks })
     }
 
