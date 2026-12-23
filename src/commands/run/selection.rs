@@ -13,17 +13,28 @@ use crate::{
         cli::Request,
         select::{Select, Strategy},
     },
+    units::quantity::Vram,
 };
 
 impl Request {
     /// The cards that can ever satisfy the request, in ascending index order.
     pub fn candidates(&self, usage: &AllUsage) -> Vec<(usize, UsageInfo)> {
         let mut candidates = self.filter.candidates(usage);
-        if let Some(share) = self.select.share {
-            candidates
-                .retain(|(_, stats)| share.mib(stats.memory_total_mib) <= stats.memory_total_mib);
-        }
+        candidates.retain(|(_, stats)| {
+            let total = stats.memory_total_mib;
+            self.sizes().all(|(_, size)| size.mib(total) <= total)
+        });
         candidates
+    }
+
+    /// How much memory each card needs to have, by the option that says so.
+    pub fn sizes(&self) -> impl Iterator<Item = (&'static str, Vram)> {
+        [
+            ("--min-vram", self.filter.min_vram),
+            ("--share", self.select.share),
+        ]
+        .into_iter()
+        .filter_map(|(option, size)| Some((option, size?)))
     }
 }
 

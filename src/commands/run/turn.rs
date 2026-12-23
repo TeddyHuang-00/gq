@@ -315,7 +315,7 @@ impl<'a> Turn<'a> {
                 );
             }
         }
-        if let Some(problem) = self.request.shortfall(indices.len(), &present) {
+        if let Some(problem) = self.request.shortfall(usage) {
             let outer = jobs.inside.as_ref().map(|outer| {
                 format!(
                     "; a run inside job {} can only use the GPUs of that job",

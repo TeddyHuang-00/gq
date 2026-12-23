@@ -112,7 +112,7 @@ fn refuses_a_share_that_makes_no_sense() -> Result<()> {
         ("much", "expected a number"),
         (
             "50G",
-            "no GPUs match the filter; present: [0]; check --share",
+            "--share asks for 51200 MiB, but the largest GPU has 49140 MiB",
         ),
     ] {
         for command in ["run", "add"] {

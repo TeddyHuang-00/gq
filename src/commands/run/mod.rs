@@ -6,7 +6,7 @@ pub(super) mod signals;
 pub(super) mod stop;
 pub(super) mod turn;
 
-use std::env;
+use std::{env, iter};
 
 use anyhow::Result;
 use itertools::Itertools;
@@ -17,6 +17,7 @@ use self::{
 };
 use super::{Exit, USAGE_ERROR, notice};
 use crate::{
+    data::AllUsage,
     options::{
         cli::{Request, Run},
         select::Strategy,
@@ -102,31 +103,39 @@ impl Request {
     }
 
     /// Describes why the present cards can never satisfy the request.
-    pub(super) fn shortfall(&self, candidates: usize, present: &[usize]) -> Option<String> {
+    pub(super) fn shortfall(&self, usage: &AllUsage) -> Option<String> {
         let count = self.select.count();
-        let share = self.select.share.is_some();
+        let candidates = self.candidates(usage).len();
+        if candidates >= count {
+            return None;
+        }
+        let totals = usage.iter().map(|(_, stats)| stats.memory_total_mib);
+        let largest = totals.fold(0.0, f64::max);
+        for (option, size) in self.sizes() {
+            let size = size.mib(largest);
+            if size > largest {
+                return Some(format!(
+                    "{option} asks for {size:.0} MiB, but the largest GPU has {largest:.0} MiB"
+                ));
+            }
+        }
+        let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
+        let sizes = self.sizes().map(|(option, _)| option);
+        let ranges = self.filter.has_index_filter();
         if candidates == 0 {
-            let options = if share {
-                "--share and --include/--exclude"
-            } else {
-                "--include/--exclude"
-            };
+            let options = sizes
+                .chain(ranges.then_some("--include/--exclude"))
+                .join(", ");
             return Some(format!(
                 "no GPUs match the filter; present: {present:?}; check {options}"
             ));
         }
-        if candidates >= count {
-            return None;
-        }
-        let mut hint = "lower -k".to_owned();
-        if share {
-            hint.push_str(" or --share");
-        }
-        if self.filter.has_index_filter() {
+        let mut hint = format!("lower {}", iter::once("-k").chain(sizes).join(" or "));
+        if ranges {
             hint.push_str(" or widen --include/--exclude");
         }
         Some(format!(
-            "requested {count} GPUs but only {candidates} candidates are available; {hint} \
+            "requested {count} GPUs, but at most {candidates} can be used; {hint} \
              (present: {present:?})"
         ))
     }

@@ -2,7 +2,10 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use common::{TempDir, code, gq, run, text, write_slow_stub, write_stub};
@@ -19,6 +22,57 @@ fn busy_gpu_with_no_wait_exits_75() -> Result<()> {
         "stderr: {}",
         text(&output.stderr)
     );
+    Ok(())
+}
+
+/// Waiting would not help.
+#[test]
+fn refuses_to_wait_for_more_memory_than_the_cards_have() -> Result<()> {
+    let dir = TempDir::new("too-large")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false)], &[])?;
+    // Card 0 is a smaller one.
+    let (large, small) = ("49140 MiB, 48536 MiB", "24564 MiB, 23960 MiB");
+    let script = fs::read_to_string(&stub)?;
+    assert!(script.contains(large), "{script}");
+    fs::write(&stub, script.replacen(large, small, 1))?;
+
+    for (options, expected) in [
+        (
+            &["--min-vram", "48G"][..],
+            "--min-vram asks for 49152 MiB, but the largest GPU has 49140 MiB\n",
+        ),
+        (
+            &["-k", "2", "--min-vram", "40G"],
+            "requested 2 GPUs, but at most 1 can be used; lower -k or --min-vram \
+             (present: [0, 1])\n",
+        ),
+        (
+            &["-i", "0", "--min-vram", "40G"],
+            "no GPUs match the filter; present: [0, 1]; check --min-vram, --include/--exclude\n",
+        ),
+    ] {
+        for command in ["run", "add"] {
+            // The timeout only matters if this ever waits again.
+            let args = [&[command, "--timeout", "5"], options, &["--", "true"]].concat();
+            let output = run(&stub, &args)?;
+            let stderr = text(&output.stderr);
+            assert_eq!(code(&output), 64, "{command} {options:?}: {stderr}");
+            assert!(
+                stderr.ends_with(expected),
+                "{command} {options:?}: {stderr}"
+            );
+        }
+    }
+    let print = [
+        "run",
+        "--min-vram",
+        "40G",
+        "--",
+        "sh",
+        "-c",
+        "echo $GQ_CARDS",
+    ];
+    assert_eq!(text(&run(&stub, &print)?.stdout), "1\n");
     Ok(())
 }
 

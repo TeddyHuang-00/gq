@@ -13,9 +13,10 @@ flowchart TD
     B -->|include| C["Keep indices inside the include ranges"]
     B -->|exclude| D["Drop indices inside the exclude ranges"]
     B -->|neither| E["Keep every present GPU"]
-    C --> F["Candidate set"]
-    D --> F
-    E --> F
+    C --> Q["Drop GPUs with less VRAM than min-vram or share"]
+    D --> Q
+    E --> Q
+    Q --> F["Candidate set"]
     F --> G{"Min-vram set?"}
     G -->|yes| H["Require free VRAM at least the min-vram threshold"]
     G -->|no| I["Require used VRAM at most max-vram, default 100 MiB"]
@@ -42,6 +43,8 @@ For example, `--include 0,2-4` keeps cards 0, 2, 3, and 4.
 - `--exclude` drops indices inside any listed range.
 - `--include` and `--exclude` cannot be combined. Passing both is a usage error.
 
+For `gq run` and `gq add`, a card that is too small for `--min-vram` or `--share` is no candidate either, since it can never satisfy the request.
+
 The filter is checked against the cards that actually exist.
 A range that mentions an absent card produces a warning, not an error.
 For example, with cards 0 and 2 present, `--include 0-7` warns that the range mentions absent cards and still selects from 0 and 2.
@@ -49,7 +52,7 @@ For example, with cards 0 and 2 present, `--include 0-7` warns that the range me
 `gq list` emits it for the listing.
 
 If no present card matches the candidate predicate, `gq list` exits 1.
-`gq run` exits 64 when its first successful probe yields an empty or too-small candidate set.
+`gq run` exits 64 when its first successful probe yields an empty or too-small candidate set, for example if `--min-vram` asks for more than the largest card has.
 Once a probe has succeeded with enough candidates, a later shortfall waits instead, as described in [run.md](run.md#probe-failures-and-candidate-shrink).
 
 ## Idle predicate

@@ -100,9 +100,8 @@ pub(super) fn mistake(request: &Request) -> Option<Exit> {
 pub(super) fn shortage(request: &Request, usage: &AllUsage) -> Option<Exit> {
     let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
     request.filter.warn_absent(&present);
-    let candidates = request.candidates(usage).len();
     request
-        .shortfall(candidates, &present)
+        .shortfall(usage)
         .map(|problem| Exit::because(USAGE_ERROR, problem))
 }
 
