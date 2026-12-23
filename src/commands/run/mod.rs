@@ -5,7 +5,7 @@ mod selection;
 mod signals;
 mod turn;
 
-use std::{env, process::ExitCode};
+use std::env;
 
 use anyhow::Result;
 use itertools::Itertools;
@@ -21,8 +21,7 @@ impl SelectWaitAndExecute {
     /// Waits for cards, then runs the command on them.
     pub fn execute(&self) -> Result<Exit> {
         if let Some(error) = self.validate() {
-            log::error!("{error}");
-            return Ok(Exit::Code(ExitCode::from(USAGE_ERROR)));
+            return Ok(Exit::because(USAGE_ERROR, error));
         }
         self.warn_slow_probe();
         if matches!(self.select.strategy, Strategy::TopologyAware) && self.select.count == 1 {

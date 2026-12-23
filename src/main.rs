@@ -53,7 +53,17 @@ fn main() -> ExitCode {
     }
 
     match dispatch(&args) {
-        Ok(exit) => exit.code(),
+        Ok(exit) => {
+            if let Some(reason) = exit.reason {
+                let level = if exit.code == commands::TEMPORARY_FAILURE {
+                    log::Level::Warn
+                } else {
+                    log::Level::Error
+                };
+                log::log!(level, "{reason}");
+            }
+            ExitCode::from(exit.code)
+        }
         Err(error) => {
             if !args.quiet {
                 eprintln!("Error: {error:#}");

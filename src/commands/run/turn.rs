@@ -1,9 +1,6 @@
 //! Waiting for a job's turn on the cards.
 
-use std::{
-    process::ExitCode,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -85,12 +82,18 @@ impl<'a> Turn<'a> {
                 Look::Wait(reason) => reason,
             };
             if self.request.wait.no_wait {
-                if let Some(reason) = reason {
-                    log::warn!(
-                        "no matching GPUs available after one attempt: {reason}; --no-wait is set"
-                    );
-                }
-                return Ok(Some(Exit::Code(ExitCode::from(TEMPORARY_FAILURE))));
+                return Ok(Some(reason.map_or_else(
+                    || Exit::code(TEMPORARY_FAILURE),
+                    |reason| {
+                        Exit::because(
+                            TEMPORARY_FAILURE,
+                            format!(
+                                "no matching GPUs available after one attempt: {reason}; \
+                                 --no-wait is set"
+                            ),
+                        )
+                    },
+                )));
             }
             if let Some(reason) = reason {
                 if !self.is_news(&reason) {
@@ -150,12 +153,12 @@ impl<'a> Turn<'a> {
         let exit = match decide(self.request, &usage, links, &claims) {
             Ok(cards) => {
                 println!("would run on GPUs {}", join_cards(&cards));
-                Exit::Ok
+                Exit::OK
             }
             Err(shortage) => {
                 log::info!("{}", with_advice(shortage));
                 println!("no GPUs match the current constraints");
-                Exit::Code(ExitCode::from(TEMPORARY_FAILURE))
+                Exit::code(TEMPORARY_FAILURE)
             }
         };
         if !log::log_enabled!(log::Level::Info) {
@@ -184,13 +187,16 @@ impl<'a> Turn<'a> {
         }
         let usage = match probed {
             Ok(usage) => usage,
+            Err(error) if self.request.wait.no_wait => {
+                return Ok(Look::GiveUp(Exit::because(
+                    TEMPORARY_FAILURE,
+                    format!(
+                        "probe failed: {error:#}; --no-wait is set, so no GPU decision was made"
+                    ),
+                )));
+            }
             Err(error) => {
-                let next = if self.request.wait.no_wait {
-                    "--no-wait is set, so no GPU decision was made"
-                } else {
-                    "retrying"
-                };
-                log::warn!("probe failed: {error:#}; {next}");
+                log::warn!("probe failed: {error:#}; retrying");
                 return Ok(Look::Wait(None));
             }
         };
@@ -257,8 +263,7 @@ impl<'a> Turn<'a> {
         }
         if let Some(problem) = self.shortfall(indices.len(), &present) {
             if first {
-                log::error!("{problem}");
-                return Ok(Some(Look::GiveUp(Exit::Code(ExitCode::from(USAGE_ERROR)))));
+                return Ok(Some(Look::GiveUp(Exit::because(USAGE_ERROR, problem))));
             }
             // The set of cards can change, so a card may come back.
             if self.is_news(&problem) {
@@ -338,11 +343,13 @@ impl<'a> Turn<'a> {
         {
             return None;
         }
-        log::warn!(
-            "timed out after {}s waiting for available GPUs",
-            self.request.wait.timeout
-        );
-        Some(Exit::Code(ExitCode::from(TEMPORARY_FAILURE)))
+        Some(Exit::because(
+            TEMPORARY_FAILURE,
+            format!(
+                "timed out after {}s waiting for available GPUs",
+                self.request.wait.timeout
+            ),
+        ))
     }
 
     /// Remembers `reason`; returns whether it differs from the last one.

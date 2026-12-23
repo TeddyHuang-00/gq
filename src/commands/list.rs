@@ -218,7 +218,7 @@ impl List {
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
             OutputMode::Csv => print!("{}", render_csv(&rows)?),
         }
-        Ok(Exit::Ok)
+        Ok(Exit::OK)
     }
 }
 

@@ -5,7 +5,7 @@ use std::{
     io,
     os::unix::process::ExitStatusExt,
     path::Path,
-    process::{Child, Command, ExitCode, ExitStatus},
+    process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -58,26 +58,32 @@ pub fn run(
 /// Reports why `program` did not start, with the exit code a shell would use.
 fn start_failure(program: &str, dir: Option<&Path>, err: io::Error) -> Result<Exit> {
     if err.raw_os_error() == Some(ENOEXEC) {
-        log::error!("cannot start `{program}`: {err}; the file is not an executable format");
-        return Ok(Exit::Code(ExitCode::from(126)));
+        return Ok(Exit::because(
+            126,
+            format!("cannot start `{program}`: {err}; the file is not an executable format"),
+        ));
     }
     if err.kind() == io::ErrorKind::NotFound
         && let Some(dir) = dir
         && !dir.is_dir()
     {
-        log::error!(
-            "cannot start `{program}`: working directory {} disappeared: {err}",
-            dir.display()
-        );
-        return Ok(Exit::Code(ExitCode::from(1)));
+        return Ok(Exit::because(
+            1,
+            format!(
+                "cannot start `{program}`: working directory {} disappeared: {err}",
+                dir.display()
+            ),
+        ));
     }
     let code = match err.kind() {
         io::ErrorKind::NotFound => 127,
         io::ErrorKind::PermissionDenied => 126,
         _ => return Err(err).with_context(|| format!("cannot start `{program}`")),
     };
-    log::error!("cannot start `{program}`: {err}");
-    Ok(Exit::Code(ExitCode::from(code)))
+    Ok(Exit::because(
+        code,
+        format!("cannot start `{program}`: {err}"),
+    ))
 }
 
 /// Forwards signals to the job's command until it ends.
@@ -108,16 +114,13 @@ fn supervise(mut child: Child, job: &Job, signals: &Signals) -> io::Result<Exit>
 /// Maps a signalled process to the conventional 128+signal exit status.
 #[must_use]
 pub fn signal_exit(signal: i32) -> Exit {
-    let Ok(signal) = u8::try_from(signal) else {
-        return Exit::Code(ExitCode::from(1));
-    };
-    Exit::Code(ExitCode::from(signal.saturating_add(128)))
+    Exit::code(u8::try_from(signal).map_or(1, |signal| signal.saturating_add(128)))
 }
 
 fn exit_from_status(status: ExitStatus) -> Exit {
     status.code().map_or_else(
         || signal_exit(status.signal().unwrap_or(0)),
-        |code| Exit::Code(ExitCode::from(u8::try_from(code).unwrap_or(1))),
+        |code| Exit::code(u8::try_from(code).unwrap_or(1)),
     )
 }
 
@@ -239,10 +242,10 @@ mod tests {
     }
 
     /// The exit code for a program that must not start.
-    fn failed_start(program: &str, dir: Option<&Path>) -> Result<ExitCode> {
+    fn failed_start(program: &str, dir: Option<&Path>) -> Result<u8> {
         match prepare(&[program.to_owned()], dir, &[], &[])?.spawn() {
             Ok(mut child) => bail!("{program} started and ended with {}", child.wait()?),
-            Err(err) => Ok(start_failure(program, dir, err)?.code()),
+            Err(err) => Ok(start_failure(program, dir, err)?.code),
         }
     }
 
@@ -250,11 +253,7 @@ mod tests {
     fn maps_the_status_of_a_finished_child() -> Result<()> {
         for (script, code) in [("exit 0", 0), ("exit 42", 42), ("kill -9 $$", 137)] {
             let status = Command::new("/bin/sh").args(["-c", script]).status()?;
-            assert_eq!(
-                exit_from_status(status).code(),
-                ExitCode::from(code),
-                "{script}"
-            );
+            assert_eq!(exit_from_status(status).code, code, "{script}");
         }
         Ok(())
     }
@@ -262,7 +261,7 @@ mod tests {
     #[test]
     fn maps_missing_program_to_127() -> Result<()> {
         let code = failed_start("gq-definitely-not-a-real-program", None)?;
-        assert_eq!(code, ExitCode::from(127));
+        assert_eq!(code, 127);
         Ok(())
     }
 
@@ -275,7 +274,7 @@ mod tests {
         let code = failed_start(&path.to_string_lossy(), None);
 
         fs::remove_file(&path)?;
-        assert_eq!(code?, ExitCode::from(126));
+        assert_eq!(code?, 126);
         Ok(())
     }
 
@@ -288,20 +287,20 @@ mod tests {
         let code = failed_start(&path.to_string_lossy(), None);
 
         fs::remove_file(&path)?;
-        assert_eq!(code?, ExitCode::from(126));
+        assert_eq!(code?, 126);
         Ok(())
     }
 
     #[test]
     fn maps_missing_working_directory_to_1() -> Result<()> {
         let code = failed_start("true", Some(&temp_path("missing-dir")))?;
-        assert_eq!(code, ExitCode::from(1));
+        assert_eq!(code, 1);
         Ok(())
     }
 
     #[test]
     fn signal_exit_adds_128() {
-        assert_eq!(signal_exit(SIGTERM).code(), ExitCode::from(143));
-        assert_eq!(signal_exit(SIGINT).code(), ExitCode::from(130));
+        assert_eq!(signal_exit(SIGTERM), Exit::code(143));
+        assert_eq!(signal_exit(SIGINT), Exit::code(130));
     }
 }

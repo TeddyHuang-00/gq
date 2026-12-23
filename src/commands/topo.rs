@@ -24,7 +24,7 @@ impl Topology {
         }
         if n == 1 {
             log::warn!("only one GPU detected; topology cannot be determined");
-            return Ok(Exit::Ok);
+            return Ok(Exit::OK);
         }
         let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
         match self.format {
@@ -38,7 +38,7 @@ impl Topology {
                 print!("{}", writer::csv::render(CSV_HEADER, &rows)?);
             }
         }
-        Ok(Exit::Ok)
+        Ok(Exit::OK)
     }
 }
 

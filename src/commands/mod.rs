@@ -4,8 +4,6 @@ pub mod topo;
 
 mod filtering;
 
-use std::process::ExitCode;
-
 /// Tells the user what gq is doing, unless `--quiet` is set.
 ///
 /// Unlike a log line, it is shown by default and does not mean trouble.
@@ -24,19 +22,28 @@ pub const USAGE_ERROR: u8 = 64;
 /// Exit code signaling a transient failure worth retrying later.
 pub const TEMPORARY_FAILURE: u8 = 75;
 
-/// Command outcome.
-pub enum Exit {
-    /// The command succeeded.
-    Ok,
-    /// The command finished with a specific exit code.
-    Code(ExitCode),
+/// How a gq command ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Exit {
+    pub code: u8,
+    /// What went wrong, unless the code says it all.
+    pub reason: Option<String>,
 }
 
 impl Exit {
-    pub const fn code(self) -> ExitCode {
-        match self {
-            Self::Ok => ExitCode::SUCCESS,
-            Self::Code(code) => code,
+    /// The command succeeded.
+    pub const OK: Self = Self::code(0);
+
+    /// The command ends with `code`, which needs no explanation.
+    pub const fn code(code: u8) -> Self {
+        Self { code, reason: None }
+    }
+
+    /// The command ends with `code` because of a problem to report.
+    pub fn because(code: u8, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: Some(reason.into()),
         }
     }
 }
