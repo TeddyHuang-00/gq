@@ -358,8 +358,11 @@ mod tests {
     #[test]
     fn maps_exec_format_error_to_126() -> Result<()> {
         let path = temp_path("bad-format");
-        fs::write(&path, "not an executable format\n")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        // If this process wrote the file, a child that a parallel test has just
+        // forked could keep it open, and Linux would call it busy.
+        let write = "echo 'not an executable format' > \"$0\" && chmod 755 \"$0\"";
+        let status = Command::new("sh").args(["-c", write]).arg(&path).status()?;
+        assert!(status.success());
 
         let code = failed_start(&path.to_string_lossy(), None);
 

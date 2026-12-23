@@ -8,7 +8,6 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex},
@@ -100,10 +99,7 @@ pub fn write_app_stub(
     script.push_str("    ;;\n  *)\n");
     script.push_str(&printf_lines(usage.iter().map(String::as_str)));
     script.push_str("    ;;\nesac\n");
-    let path = dir.path().join("nvidia-smi");
-    fs::write(&path, script)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-    Ok(path)
+    install(&dir.path().join("nvidia-smi"), &script)
 }
 
 /// Makes the first card of a stub a smaller one, with 24 GiB instead of 48.
@@ -111,7 +107,7 @@ pub fn shrink_first_card(stub: &Path) -> Result<()> {
     let (large, small) = ("49140 MiB, 48536 MiB", "24564 MiB, 23960 MiB");
     let script = fs::read_to_string(stub)?;
     ensure!(script.contains(large), "unexpected stub: {script}");
-    Ok(fs::write(stub, script.replacen(large, small, 1))?)
+    install(stub, &script.replacen(large, small, 1)).map(drop)
 }
 
 /// Writes a stub that reports `cards` but fails `topo -m`.
@@ -125,10 +121,7 @@ pub fn write_failing_topo_stub(dir: &TempDir, cards: &[(usize, bool)]) -> Result
     );
     script.push_str(&printf_lines(usage.iter().map(String::as_str)));
     script.push_str("    ;;\nesac\n");
-    let path = dir.path().join("nvidia-smi");
-    fs::write(&path, script)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-    Ok(path)
+    install(&dir.path().join("nvidia-smi"), &script)
 }
 
 /// Writes a stub whose usage answer is delayed, to exercise probe bounds.
@@ -137,10 +130,22 @@ pub fn write_slow_stub(dir: &TempDir, seconds: u64) -> Result<PathBuf> {
         "#!/bin/sh\nsleep {seconds}\nprintf '%s\\n' '{}'\n",
         usage_row(0, false)
     );
-    let path = dir.path().join("nvidia-smi");
-    fs::write(&path, script)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-    Ok(path)
+    install(&dir.path().join("nvidia-smi"), &script)
+}
+
+/// Puts an executable `script` at `path`, in place of any that may be running.
+///
+/// Another process writes it. A child that a parallel test has just forked
+/// would otherwise keep it open for writing, and Linux runs no such file.
+fn install(path: &Path, script: &str) -> Result<PathBuf> {
+    let write = r#"printf %s "$2" > "$1.new" && chmod 755 "$1.new" && mv "$1.new" "$1""#;
+    let status = Command::new("sh")
+        .args(["-c", write, "sh"])
+        .arg(path)
+        .arg(script)
+        .status()?;
+    ensure!(status.success(), "cannot write {}", path.display());
+    Ok(path.to_owned())
 }
 
 fn printf_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
