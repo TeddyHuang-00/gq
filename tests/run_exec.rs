@@ -6,8 +6,10 @@ use std::{io::Read, path::PathBuf, process::Stdio};
 
 use anyhow::{Context, Result, bail};
 use common::{
-    TempDir, code, gq, run, send_sigterm, text, wait_for_exit, wait_for_pid, wait_until, write_stub,
+    TempDir, Terminal, code, gq, in_new_session, run, send, text, wait_for_exit, wait_for_pid,
+    wait_until, write_stub,
 };
+use rustix::process::Signal;
 
 #[test]
 fn dry_run_selects_without_executing() -> Result<()> {
@@ -95,7 +97,7 @@ fn sigterm_forwards_to_child() -> Result<()> {
             bail!("{error:#}");
         }
     };
-    send_sigterm(&child)?;
+    send(&child, Signal::TERM)?;
     let status = wait_for_exit(&mut child, 5)?;
     let mut diagnostic = String::new();
     if let Some(mut stderr) = child.stderr.take() {
@@ -108,5 +110,52 @@ fn sigterm_forwards_to_child() -> Result<()> {
         let _ = child.kill();
         return Err(error).with_context(|| format!("child {child_pid} survived SIGTERM"));
     }
+    Ok(())
+}
+
+/// Counts interrupts for a second, then exits 7.
+const COUNT_INTERRUPTS: &str = r#"
+    count=0
+    trap 'count=$((count + 1))' INT
+    echo ready
+    for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1; done
+    echo "interrupts: $count"
+    exit 7
+"#;
+
+#[test]
+fn ctrl_c_reaches_the_command_once() -> Result<()> {
+    let dir = TempDir::new("ctrl-c")?;
+    let stub = write_stub(&dir, &[(0, false)], &[])?;
+    let mut command = gq(&stub);
+    command.args(["run", "--", "sh", "-c", COUNT_INTERRUPTS]);
+    let mut terminal = Terminal::start(&command)?;
+    terminal.wait_for("ready", 5)?;
+    terminal.press("\x03")?;
+    let status = wait_for_exit(&mut terminal.child, 5)?;
+
+    // The terminal already interrupts every process in the foreground group.
+    terminal.wait_for("interrupts: 1", 2)?;
+    // The command handled the interrupt, so its own status counts.
+    assert_eq!(status.code(), Some(7), "screen: {}", terminal.screen());
+    Ok(())
+}
+
+#[test]
+fn interrupt_sent_to_gq_alone_is_forwarded() -> Result<()> {
+    let dir = TempDir::new("kill-int")?;
+    let stub = write_stub(&dir, &[(0, false)], &[])?;
+    let ready = dir.path().join("ready");
+    let mut command = gq(&stub);
+    command
+        .args(["run", "--", "sh", "-c"])
+        .arg(r#"trap 'exit 3' INT; echo $$ > "$1"; while :; do sleep 0.05; done"#)
+        .arg("sh")
+        .arg(&ready);
+    // Without a terminal nobody but gq can pass the signal on.
+    let mut child = in_new_session(&command, &[]).spawn()?;
+    wait_for_pid(&ready, 5)?;
+    send(&child, Signal::INT)?;
+    assert_eq!(wait_for_exit(&mut child, 5)?.code(), Some(130));
     Ok(())
 }

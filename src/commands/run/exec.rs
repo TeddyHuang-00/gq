@@ -1,6 +1,7 @@
 //! Child process execution with reserved GPU environment and signal forwarding.
 
 use std::{
+    fs::File,
     io,
     os::unix::process::ExitStatusExt,
     path::Path,
@@ -13,7 +14,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    process::{Pid, Signal, getpgrp, kill_process},
+    termios::tcgetpgrp,
+};
 use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::commands::Exit;
@@ -204,9 +208,20 @@ fn prepare(
 }
 
 fn note_forwarded(child: &Child, signal: i32, first: &mut Option<i32>) {
+    if signal == SIGINT && in_foreground() {
+        // This is a Ctrl-C, and the terminal has interrupted the command too.
+        // A second SIGINT would turn a graceful stop into a forced one.
+        return;
+    }
     if forward(child, signal) {
         first.get_or_insert(signal);
     }
+}
+
+/// Whether gq's process group, which the command shares, owns the terminal.
+fn in_foreground() -> bool {
+    File::open("/dev/tty")
+        .is_ok_and(|terminal| tcgetpgrp(&terminal).is_ok_and(|group| group == getpgrp()))
 }
 
 /// Forwards `signal` to `child`; returns whether the kernel accepted it.

@@ -152,4 +152,7 @@ While the child runs, `gq` waits in short slices and forwards SIGHUP, SIGINT, an
 If a forwarded signal is accepted, `gq` exits 128 plus that signal number.
 Otherwise it exits with the child's own status, including 128 plus the signal number when the child was killed by a signal.
 
+A Ctrl-C typed in the terminal is not forwarded, because the terminal already sends it to the command directly.
+The command sees one interrupt, and its own exit status is passed through.
+
 Exit codes are listed in [cli.md](cli.md#exit-codes).

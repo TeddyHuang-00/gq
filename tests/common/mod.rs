@@ -6,16 +6,21 @@
 #![allow(dead_code)] // each test crate uses only part of the harness
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    process::{Pid, Signal, kill_process},
+    pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
+};
 
 /// Idle card memory columns: 5 MiB used, below the default 100 MiB threshold.
 const IDLE: &str = ", 49140 MiB, 48536 MiB, 5 MiB, 0 %";
@@ -213,8 +218,87 @@ pub fn wait_for_pid(path: &Path, seconds: u64) -> Result<u32> {
     }
 }
 
-pub fn send_sigterm(child: &Child) -> Result<()> {
-    let pid = child.id();
-    kill_process(Pid::from_child(child), Signal::TERM)
-        .with_context(|| format!("cannot send SIGTERM to {pid}"))
+pub fn send(child: &Child, signal: Signal) -> Result<()> {
+    kill_process(Pid::from_child(child), signal)
+        .with_context(|| format!("cannot send {signal:?} to {}", child.id()))
+}
+
+/// The same command in a session of its own, so it has no controlling terminal.
+/// With `--ctty`, its standard input becomes one.
+pub fn in_new_session(command: &Command, options: &[&str]) -> Command {
+    let mut session = Command::new("setsid");
+    session
+        .args(options)
+        .arg(command.get_program())
+        .args(command.get_args());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => session.env(key, value),
+            None => session.env_remove(key),
+        };
+    }
+    session
+}
+
+/// A command running on a terminal of its own, as if a user had typed it.
+pub struct Terminal {
+    pub child: Child,
+    master: File,
+    screen: Arc<Mutex<String>>,
+}
+
+impl Terminal {
+    /// Starts `command` as the foreground job of a new terminal session.
+    pub fn start(command: &Command) -> Result<Self> {
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        let master = openpt(flags)?;
+        grantpt(&master)?;
+        unlockpt(&master)?;
+        let tty = File::from(ioctl_tiocgptpeer(&master, flags)?);
+
+        let child = in_new_session(command, &["--ctty"])
+            .stdin(tty.try_clone()?)
+            .stdout(tty.try_clone()?)
+            .stderr(tty)
+            .spawn()
+            .context("cannot run setsid")?;
+
+        let master = File::from(master);
+        let screen = Arc::new(Mutex::new(String::new()));
+        let mut reader = master.try_clone()?;
+        let output = Arc::clone(&screen);
+        thread::spawn(move || {
+            let mut chunk = [0; 1024];
+            // Reading fails once the last process on the terminal is gone.
+            while let Ok(read @ 1..) = reader.read(&mut chunk) {
+                if let Ok(mut screen) = output.lock() {
+                    screen.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            master,
+            screen,
+        })
+    }
+
+    /// Everything printed so far.
+    pub fn screen(&self) -> String {
+        self.screen
+            .lock()
+            .map_or_else(|_| String::new(), |screen| screen.clone())
+    }
+
+    /// Types `keys`, for example `"\x03"` for Ctrl-C.
+    pub fn press(&mut self, keys: &str) -> Result<()> {
+        self.master.write_all(keys.as_bytes())?;
+        Ok(())
+    }
+
+    /// Waits until the screen shows `text`.
+    pub fn wait_for(&self, text: &str, seconds: u64) -> Result<()> {
+        wait_until(|| self.screen().contains(text), seconds)
+            .with_context(|| format!("no {text:?} on screen: {:?}", self.screen()))
+    }
 }
