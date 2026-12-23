@@ -197,6 +197,7 @@ A card that belongs to a running job is marked with it, as in `Job 12`.
 A card that several jobs share is marked with all of them, as in `Jobs 12,13`.
 A free card that a waiting job is about to get, or keeps until it has enough of them, is marked as in `For job 13`.
 Of the others, a card that passes the idle predicate is marked `Available`, and the rest are marked `In use`.
+With `--probe-count` above 1, a card on which a program has [started or ended](run.md#changes-on-a-card) in the meantime is marked `Settling`.
 
 | Option                  | Default  | Meaning                                    |
 | ----------------------- | -------- | ------------------------------------------ |
@@ -218,7 +219,7 @@ With one GPU it warns that the topology cannot be determined and exits 0.
 ## Output formats
 
 `gq list` output has the columns or fields `index`, `memory_total_mib`, `memory_used_mib`, `memory_free_mib`, `utilization_percent`, `status`, and `jobs`.
-`status` is `Reserved`, `Kept`, `Available`, or `In use`.
+`status` is `Reserved`, `Kept`, `Available`, `Settling`, or `In use`.
 `jobs` lists the ids of the jobs that a card is reserved or kept for: an array in JSON, separated by spaces in CSV.
 
 - `pretty` prints a table.
@@ -279,7 +280,7 @@ Data and decisions are written to stdout.
 
 - Default level is Warn: warnings and errors only, such as degraded or contradictory requests, probe failures, and candidate shortfalls.
 - `-v` enables Info: idle thresholds, changed wait reasons, starting cards, and the effective candidate scope when `--include` or `--exclude` is set.
-- `-vv` enables Debug: excluded indices, the unfiltered `N/N` candidate count, per-GPU idle decisions with the computed threshold and app counts, selection ranking and topology target tuples, and the next probe delay with the remaining timeout.
+- `-vv` enables Debug: excluded indices, the unfiltered `N/N` candidate count, per-GPU idle decisions with the computed threshold and app counts, changes of the programs on a GPU, selection ranking and topology target tuples, and the next probe delay with the remaining timeout.
 - `-vvv` enables Trace, including full `nvidia-smi` output.
   Further repeats stay at Trace.
 - `-q` disables logging entirely.

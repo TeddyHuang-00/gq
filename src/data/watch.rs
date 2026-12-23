@@ -1,7 +1,7 @@
 //! Watching the cards for as long as it takes to judge them.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     thread,
     time::{Duration, Instant},
 };
@@ -20,22 +20,27 @@ use super::{
 pub const INTERVAL: Duration = Duration::from_secs(1);
 
 /// Probes the cards, and sums up what several probes in a row say about each.
+///
+/// Probes from before a program has started or ended on a card say nothing
+/// about its present state, so they do not count for this card any longer.
 #[derive(Default)]
 pub struct Watcher {
     cards: BTreeMap<usize, Series>,
 }
 
-/// The readings of one card that belong together.
+/// The readings of one card since the last change.
 struct Series {
     uuid: String,
+    /// The process ids of the compute apps.
+    programs: BTreeSet<u32>,
     /// What the readings amount to.
     summary: UsageInfo,
     /// Number of readings. Those that came early do not count as probes.
     readings: u32,
     /// Sum of the utilization in all of them.
     utilization: f64,
-    /// When the next reading counts.
-    due: Instant,
+    /// When the next reading counts, unless it does so at any time.
+    due: Option<Instant>,
 }
 
 impl Watcher {
@@ -63,9 +68,10 @@ impl Watcher {
         Ok(self.add(readings, Instant::now()))
     }
 
-    /// Forgets all readings, so that the next probe is the first one again.
+    /// Lets the next probe be the first one again. That still tells which
+    /// programs have started since the last one.
     pub fn restart(&mut self) {
-        self.cards.clear();
+        self.cards.values_mut().for_each(Series::restart);
     }
 
     /// How long to wait until another probe counts for all of `cards`.
@@ -79,7 +85,7 @@ impl Watcher {
     /// When another probe counts for all of `cards`.
     fn due(&self, cards: &[usize]) -> Option<Instant> {
         let series = cards.iter().filter_map(|card| self.cards.get(card));
-        series.map(|series| series.due).max()
+        series.filter_map(|series| series.due).max()
     }
 
     fn add(&mut self, readings: BTreeMap<usize, Reading>, now: Instant) -> AllUsage {
@@ -89,19 +95,15 @@ impl Watcher {
                 .get(index)
                 .is_some_and(|reading| reading.uuid == series.uuid)
         });
-        for (index, Reading { uuid, stats }) in readings {
-            match self.cards.entry(index) {
-                Entry::Vacant(entry) => {
-                    entry.insert(Series {
-                        uuid,
-                        summary: stats,
-                        readings: 1,
-                        utilization: stats.utilization_percent,
-                        due: now + INTERVAL,
-                    });
-                }
-                Entry::Occupied(entry) => entry.into_mut().add(stats, now),
+        for (index, reading) in readings {
+            let series = self
+                .cards
+                .entry(index)
+                .or_insert_with(|| Series::new(&reading));
+            if series.programs != reading.programs {
+                log::debug!("GPU{index}: its programs have changed, so its probes start over");
             }
+            series.add(reading, now);
         }
         let summaries = self.cards.iter();
         AllUsage::new(summaries.map(|(&index, series)| (index, series.summary)))
@@ -109,20 +111,59 @@ impl Watcher {
 }
 
 impl Series {
-    fn add(&mut self, reading: UsageInfo, now: Instant) {
-        self.readings += 1;
-        self.utilization += reading.utilization_percent;
-        let mut probes = self.summary.probes;
-        if now >= self.due {
-            probes = probes.saturating_add(1);
-            self.due = now + INTERVAL;
+    fn new(first: &Reading) -> Self {
+        Self {
+            uuid: first.uuid.clone(),
+            programs: first.programs.clone(),
+            summary: first.stats,
+            readings: 0,
+            utilization: 0.0,
+            due: None,
         }
+    }
+
+    const fn restart(&mut self) {
+        self.summary.probes = 0;
+        self.readings = 0;
+        self.utilization = 0.0;
+        self.due = None;
+    }
+
+    /// Adds a `reading` that was taken `now`.
+    fn add(&mut self, reading: Reading, now: Instant) {
+        let Reading {
+            stats, programs, ..
+        } = reading;
+        let has_started = !programs.is_subset(&self.programs);
+        if programs != self.programs {
+            self.programs = programs;
+            self.restart();
+        }
+        if has_started {
+            // The new program is still loading, or even too new for its memory
+            // to be in this reading.
+            self.summary = stats;
+            self.due = Some(now + INTERVAL);
+            return;
+        }
+        let mut probes = self.summary.probes;
+        if self.due.is_none_or(|due| now >= due) {
+            probes = probes.saturating_add(1);
+            self.due = Some(now + INTERVAL);
+        }
+        let before = if self.readings > 0 {
+            self.summary
+        } else {
+            stats
+        };
+        self.readings += 1;
+        self.utilization += stats.utilization_percent;
         self.summary = UsageInfo {
-            memory_used_mib: self.summary.memory_used_mib.max(reading.memory_used_mib),
-            memory_free_mib: self.summary.memory_free_mib.min(reading.memory_free_mib),
+            memory_used_mib: before.memory_used_mib.max(stats.memory_used_mib),
+            memory_free_mib: before.memory_free_mib.min(stats.memory_free_mib),
             utilization_percent: self.utilization / f64::from(self.readings),
             probes,
-            ..reading
+            ..stats
         };
     }
 }
@@ -163,8 +204,16 @@ mod tests {
         /// What is known about every card after a probe with this `output`,
         /// `millis` after the start.
         fn probe(&mut self, millis: u64, output: &str) -> Vec<Summary> {
-            let readings = parse_readings(output)
+            self.probe_with(millis, output, &[])
+        }
+
+        /// The same with `programs` on card 0.
+        fn probe_with(&mut self, millis: u64, output: &str, programs: &[u32]) -> Vec<Summary> {
+            let mut readings = parse_readings(output)
                 .unwrap_or_else(|error| panic!("cannot parse {output:?}: {error}"));
+            if let Some(reading) = readings.get_mut(&0) {
+                reading.programs = programs.iter().copied().collect();
+            }
             let now = self.start + Duration::from_millis(millis);
             let usage = self.watcher.add(readings, now);
             let summary = |(_, stats): (usize, UsageInfo)| {
@@ -222,6 +271,53 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_ends_starts_the_count_over() {
+        let mut watch = Watch::new();
+        watch.probe_with(0, &card(0, "GPU-a", 600, 90), &[7, 8]);
+        let seen = watch.probe_with(1000, &card(0, "GPU-a", 600, 70), &[7, 8]);
+        assert_eq!(seen, [(600.0, 400.0, 80.0, 2)]);
+        // This probe already is the first one of the new state, although it
+        // comes early.
+        let seen = watch.probe_with(1300, &card(0, "GPU-a", 200, 20), &[7]);
+        assert_eq!(seen, [(200.0, 800.0, 20.0, 1)]);
+        assert_eq!(watch.due(&[0]), Some(2300));
+        let seen = watch.probe_with(2300, &card(0, "GPU-a", 100, 10), &[7]);
+        assert_eq!(seen, [(200.0, 800.0, 15.0, 2)]);
+    }
+
+    #[test]
+    fn a_program_that_starts_gets_time_to_load() {
+        let mut watch = Watch::new();
+        // Nobody knows since when this one has been there.
+        let seen = watch.probe_with(0, &card(0, "GPU-a", 100, 60), &[7]);
+        assert_eq!(seen, [(100.0, 900.0, 60.0, 1)]);
+        let seen = watch.probe_with(1000, &card(0, "GPU-a", 100, 60), &[7, 8]);
+        assert_eq!(seen, [(100.0, 900.0, 60.0, 0)]);
+        assert_eq!(watch.due(&[0]), Some(2000));
+        // The probe that has noticed it is not even part of the mean.
+        let seen = watch.probe_with(2000, &card(0, "GPU-a", 700, 90), &[7, 8]);
+        assert_eq!(seen, [(700.0, 300.0, 90.0, 1)]);
+        // One program replaces another.
+        let seen = watch.probe_with(3000, &card(0, "GPU-a", 100, 0), &[7, 9]);
+        assert_eq!(seen, [(100.0, 900.0, 0.0, 0)]);
+    }
+
+    #[test]
+    fn a_program_that_starts_during_a_pause_is_noticed() {
+        let mut watch = Watch::new();
+        watch.probe_with(0, &card(0, "GPU-a", 900, 0), &[7]);
+        watch.watcher.restart();
+        let seen = watch.probe_with(400, &card(0, "GPU-a", 100, 0), &[7]);
+        assert_eq!(seen, [(100.0, 900.0, 0.0, 1)]);
+        watch.watcher.restart();
+        let seen = watch.probe_with(9000, &card(0, "GPU-a", 100, 0), &[7, 8]);
+        assert_eq!(seen, [(100.0, 900.0, 0.0, 0)]);
+        watch.watcher.restart();
+        let seen = watch.probe_with(9500, &card(0, "GPU-a", 100, 0), &[]);
+        assert_eq!(seen, [(100.0, 900.0, 0.0, 1)]);
+    }
+
+    #[test]
     fn every_card_has_its_own_series() {
         let mut watch = Watch::new();
         let (a, b) = (card(0, "GPU-a", 100, 0), card(1, "GPU-b", 200, 0));
@@ -233,8 +329,11 @@ mod tests {
         assert_eq!(probes(watch.probe(2500, &format!("{a}{b}"))), [3, 1]);
         assert_eq!(watch.due(&[0]), Some(3000));
         assert_eq!(watch.due(&[0, 1]), Some(3500));
+        // A program on one card does not matter to the others.
+        let seen = watch.probe_with(3500, &format!("{a}{b}"), &[7]);
+        assert_eq!(probes(seen), [0, 2]);
         // Without the first one, the driver counts the other one as card 0.
-        let seen = watch.probe(4000, &card(0, "GPU-b", 200, 0));
+        let seen = watch.probe(4500, &card(0, "GPU-b", 200, 0));
         assert_eq!(seen, [(200.0, 800.0, 0.0, 1)]);
     }
 }

@@ -1,6 +1,6 @@
 //! What the driver reports about the cards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use nom::{
@@ -37,6 +37,8 @@ pub struct AllUsage {
 pub(super) struct Reading {
     pub uuid: String,
     pub stats: UsageInfo,
+    /// The process ids of its compute apps.
+    pub programs: BTreeSet<u32>,
 }
 
 /// The UUID column of a usage row: everything up to the next comma.
@@ -68,8 +70,9 @@ pub(super) fn parse_readings(input: &str) -> Result<BTreeMap<usize, Reading>> {
                             memory_used_mib: f64::from(mem_used),
                             utilization_percent: f64::from(util),
                             apps: AppCount::default(),
-                            probes: 1,
+                            probes: 0,
                         },
+                        programs: BTreeSet::new(),
                     },
                 ),
             ),
@@ -101,6 +104,8 @@ pub(super) fn attach_apps(
     let counts = count_apps(rows, &cards, current_uid, uid_of);
     for (index, reading) in readings {
         reading.stats.apps = counts.get(index).copied().unwrap_or_default();
+        let here = rows.iter().filter(|(uuid, _)| *uuid == reading.uuid);
+        reading.programs = here.map(|(_, pid)| *pid).collect();
     }
 }
 
@@ -202,6 +207,8 @@ mod tests {
         attach_apps(&mut readings, &rows, 1000, |_| Some(1000));
 
         assert_eq!(readings[&0].stats.apps, AppCount::default());
+        assert_eq!(readings[&0].programs, BTreeSet::new());
         assert_eq!(readings[&2].stats.apps, AppCount { any: 2, foreign: 0 });
+        assert_eq!(readings[&2].programs, BTreeSet::from([10, 11]));
     }
 }

@@ -98,7 +98,8 @@ With `--probe-count` above 1, the apps of the last probe count.
 
 `--probe-count` tells how many probes in a row a card has to pass, one second apart.
 The default is 1.
-The probes of one card are combined as follows:
+The count starts over when a program [starts or ends](run.md#changes-on-a-card) on the card.
+The probes since then are combined as follows:
 
 - Used VRAM is the maximum.
 - Free VRAM is the minimum.

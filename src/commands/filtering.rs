@@ -135,8 +135,13 @@ impl Filter {
                     },
                 );
                 let value = self.min_vram.or(self.max_vram).unwrap_or(DEFAULT_MAX_VRAM);
+                let probes = if self.is_settled(stats) {
+                    String::new()
+                } else {
+                    format!(" in {} of {} probes", stats.probes, self.probe_count)
+                };
                 log::debug!(
-                    "GPU{index}: idle ({memory}{}, util {:.0}%, apps {} ({} foreign))",
+                    "GPU{index}: idle{probes} ({memory}{}, util {:.0}%, apps {} ({} foreign))",
                     threshold_note(value),
                     stats.utilization_percent,
                     stats.apps.any,

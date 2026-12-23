@@ -3,7 +3,10 @@
 mod common;
 
 use anyhow::Result;
-use common::{Holder, TempDir, code, job, run, send, text, wait_for_exit, wait_until, write_stub};
+use common::{
+    Holder, TempDir, code, gpu_uuid, job, run, send, text, wait_for_exit, wait_until,
+    write_app_stub, write_stub,
+};
 use rustix::process::Signal;
 
 #[test]
@@ -68,5 +71,59 @@ fn nobody_takes_a_card_that_another_run_watches() -> Result<()> {
     assert_eq!(first.wait_started()?, "0");
     first.finish()?;
     second.finish()?;
+    Ok(())
+}
+
+/// A run that waits notices a new program, even if the card still looks idle.
+#[test]
+fn a_new_program_gets_time_to_load() -> Result<()> {
+    let dir = TempDir::new("watch-new")?;
+    let stub = write_stub(&dir, &[(0, true)], &[])?;
+    let holder = Holder::start(&stub, "run", &["-v"])?;
+    holder.wait_queued()?;
+    let program = format!("echo '{}, {}'\n", gpu_uuid(0), std::process::id());
+    write_app_stub(&dir, &[(0, false)], &[], &program)?;
+    assert_eq!(holder.wait_started()?, "0");
+    let messages = holder.messages();
+    assert!(
+        messages.contains("watching GPU 0 for 1s first"),
+        "{messages}"
+    );
+    holder.finish()?;
+    // Nobody can tell how long it has been there when a run comes later.
+    let output = run(&stub, &["run", "--no-wait", "-v", "--", "true"])?;
+    let messages = text(&output.stderr);
+    assert!(!messages.contains("watching"), "{messages}");
+    assert_eq!(code(&output), 0, "{messages}");
+    Ok(())
+}
+
+/// Every probe finds another program on the card: that of the stub itself.
+#[test]
+fn a_card_with_changing_programs_does_not_settle() -> Result<()> {
+    let dir = TempDir::new("watch-change")?;
+    let program = format!("echo \"{}, $$\"\n", gpu_uuid(0));
+    let stub = write_app_stub(&dir, &[(0, false)], &[], &program)?;
+    let allowed = ["--max-foreign-apps", "1"];
+    let twice = ["--max-foreign-apps", "1", "--probe-count", "2"];
+
+    let table = |options: &[&str]| run(&stub, &[&["list"], options].concat());
+    assert!(text(&table(&allowed)?.stdout).contains("Available"));
+    let settling = text(&table(&twice)?.stdout);
+    assert!(settling.contains("Settling"), "{settling}");
+
+    let start = |options: &[&str]| run(&stub, &[&["run"], &twice[..], options].concat());
+    assert_eq!(code(&start(&["--dry-run"])?), 75);
+    let output = start(&["--no-wait", "--", "true"])?;
+    let messages = text(&output.stderr);
+    assert!(
+        messages.contains("GPU 0 changed in the meantime"),
+        "{messages}"
+    );
+    assert_eq!(code(&output), 75);
+    let output = start(&["--timeout", "3", "--", "true"])?;
+    let messages = text(&output.stderr);
+    assert!(messages.contains("timed out after 3s"), "{messages}");
+    assert_eq!(code(&output), 75);
     Ok(())
 }

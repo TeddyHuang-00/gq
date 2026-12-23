@@ -194,10 +194,12 @@ impl List {
             ("Reserved", running)
         } else if !waiting.is_empty() {
             ("Kept", waiting)
-        } else if self.filter.accepts_usage(stats) {
+        } else if !self.filter.may_accept_usage(stats) {
+            ("In use", waiting)
+        } else if self.filter.is_settled(stats) {
             ("Available", waiting)
         } else {
-            ("In use", waiting)
+            ("Settling", waiting)
         }
     }
 

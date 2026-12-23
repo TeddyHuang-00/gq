@@ -77,7 +77,7 @@ No topology query is made because a single card has no pairs to score.
 A run looks at all cards at once.
 By default, it starts as soon as it sees enough free cards.
 With `--probe-count` above 1, it watches them first: it starts once it has probed them that many times in a row, one second apart, and all of these probes together say that they are free.
-They are combined per card:
+The probes of a card since the last [change](#changes-on-a-card) are combined:
 
 - Used VRAM is the maximum.
 - Free VRAM is the minimum.
@@ -99,6 +99,22 @@ A failing or malformed app query is handled like any other probe failure.
 
 A single `nvidia-smi` call is killed after 10 seconds or when the timeout expires.
 `GQ_NVIDIA_SMI` overrides the probe program, which defaults to `nvidia-smi`.
+
+### Changes on a card
+
+What a card looked like before a program has started or ended on it says nothing about its present state.
+So with every such change, the count for this card starts over, and the probes before it are forgotten:
+
+- If a program has ended, the probe that shows this is the first one of the new count.
+  With the default of a single probe, a run that waits for the card can start right away.
+- If a program has started, the next probe is the first one.
+  The new program is most likely still loading, so for now the card looks emptier than it is.
+
+A run also notices programs that have started since its last look at cards in use.
+Only its very first look has nothing to compare with.
+
+What counts are the process ids that `nvidia-smi` reports, whoever they belong to.
+A program that is on the card already and only needs more memory than before is no change, but the maximum of its memory usage counts.
 
 ## Wait loop
 
