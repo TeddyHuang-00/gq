@@ -322,7 +322,7 @@ For PowerShell, copy `_gq.ps1` anywhere and add `. path\to\_gq.ps1` to `$PROFILE
 
 Homebrew installs the completions and the man page automatically.
 Release archives contain `completions/` and `man/gq.1`, and the loose release assets include `gq.bash`, `_gq`, `gq.fish`, `gq.elv`, `_gq.ps1`, and `gq.1`.
-Both `cargo binstall` and `cargo install` install only the binary, so either use dynamic completion or fetch the generated files from a release.
+The install script, `cargo binstall`, and `cargo install` install only the binary, so either use dynamic completion or fetch the generated files from a release.
 
 ### Static versus dynamic completion
 

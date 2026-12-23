@@ -56,18 +56,62 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  # The release's own plan: fails if dist-workspace.toml is invalid or
+  # release.yml is out of date, and gives the build matrix below.
+  dist-plan:
+    name: release plan
+    runs-on: ubuntu-26.04
+    outputs:
+      val: ${{ steps.plan.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dist
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+      - id: plan
+        run: |
+          dist plan --output-format=json > plan-dist-manifest.json
+          echo "manifest=$(jq -c . plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
+
+  # Builds what a release builds, on the same runners, so a broken target or
+  # archive shows up before a tag.
   build:
-    name: build
+    name: build ${{ join(matrix.targets, ', ') }}
+    needs: dist-plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.dist-plan.outputs.val).ci.github.artifacts_matrix }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      # The same steps as .github/build-setup.yml, which the Release workflow runs.
+      - name: Use the latest stable Rust
+        run: rustup update stable && rustup default stable
+      - name: Generate the man page and completions
+        run: cargo check --release --locked
+      - name: Install dist
+        run: ${{ matrix.install_dist.run }}
+      - name: Install dependencies
+        run: ${{ matrix.packages_install }}
+      - name: Build artifacts
+        run: dist build --print=linkage ${{ matrix.dist_args }}
+      - name: Check the archive
+        run: |
+          tar -xJf target/distrib/gq-*.tar.xz --strip-components=1 --one-top-level=archive
+          archive/gq --version
+          test -s archive/man/gq.1
+          test -s archive/completions/gq.bash
+
+  # The installer, and the man page and completions as assets of their own.
+  build-global:
+    name: build installer, man page, completions
+    needs: dist-plan
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: cargo build --locked
-
-      - name: Check generated manpage and completions
+      - name: Install dist
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+      - name: Build artifacts
         run: |
-          test -s target/debug/man/gq.1
-          test -s target/debug/completions/gq.bash
+          dist build --artifacts=global
+          ls -l target/distrib

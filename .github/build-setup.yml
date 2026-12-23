@@ -1,0 +1,6 @@
+- name: Use the latest stable Rust
+  run: rustup update stable && rustup default stable
+# build.rs writes them to target/release, from where dist puts them into the
+# archives (`include` in dist-workspace.toml).
+- name: Generate the man page and completions
+  run: cargo check --release --locked

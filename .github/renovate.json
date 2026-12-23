@@ -4,6 +4,9 @@
     "config:recommended",
     ":automergeAll"
   ],
+  "ignorePaths": [
+    ".github/workflows/release.yml"
+  ],
   "packageRules": [
     {
       "matchManagers": [

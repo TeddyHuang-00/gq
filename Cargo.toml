@@ -58,3 +58,8 @@ expect_used = "deny"
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+
+# The profile that dist builds release artifacts with
+[profile.dist]
+inherits = "release"
+lto = "thin"

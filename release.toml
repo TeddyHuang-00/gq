@@ -2,7 +2,8 @@
 
 [release]
 forge = "github"
-create_release = true
+# The Release workflow creates it, once the pushed tag has been built.
+create_release = false
 
 [publish]
 cargo = true

@@ -34,6 +34,14 @@ cargo binstall gq
 
 If cargo-binstall is not installed, bootstrap it with `cargo install cargo-binstall`.
 
+### Install script
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/TeddyHuang-00/gq/releases/latest/download/gq-installer.sh | sh
+```
+
+It puts the prebuilt binary into `~/.cargo/bin`, without root.
+
 ### Linuxbrew
 
 ```sh

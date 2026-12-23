@@ -1,0 +1,34 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell"]
+# gq reads /proc and uses Linux-only system calls, and these are the two
+# architectures with a current NVIDIA driver on Linux. The static musl builds
+# run on every distribution, whatever its glibc.
+targets = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+install-path = "CARGO_HOME"
+# Latest stable Rust, and the man page and completions for `include` below.
+github-build-setup = "../build-setup.yml"
+# The generated Release workflow runs `dist plan` on PRs; only tags publish.
+# CI builds the full artifact matrix itself (ci.yml).
+pr-run-mode = "plan"
+# gq builds in a minute, so release builds do without a cache.
+cache-builds = false
+# Next to the README, changelog, and licenses, which dist adds by itself.
+include = ["docs", "target/release/completions", "target/release/man"]
+
+# The man page and completions are release assets of their own as well. They
+# come from build.rs, which `cargo check` runs without compiling the binary.
+[[dist.extra-artifacts]]
+artifacts = [
+    "target/release/man/gq.1",
+    "target/release/completions/gq.bash",
+    "target/release/completions/gq.elv",
+    "target/release/completions/gq.fish",
+    "target/release/completions/_gq",
+    "target/release/completions/_gq.ps1",
+]
+build = ["cargo", "check", "--release", "--locked"]
