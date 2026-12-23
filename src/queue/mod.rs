@@ -13,15 +13,16 @@ mod record;
 
 use std::{
     cmp::Reverse,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, DirEntry, File},
-    io,
+    io, iter,
     ops::Range,
     path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use itertools::Itertools;
 use rustix::process::Signal;
 
 pub use self::{
@@ -29,15 +30,19 @@ pub use self::{
     plan::{Claim, Claims, Links, Shortage, claim, decide},
     record::{Record, State, now},
 };
-use crate::{options::cli::Request, process::Process};
+use crate::{data::AllUsage, options::cli::Request, process::Process};
 
 /// How many ended `gq run` jobs to remember. Background jobs, which have a log,
 /// are never forgotten without being asked to.
 const FOREGROUND_HISTORY: usize = 100;
 
-/// The jobs that are alive, at one moment.
+/// The jobs that compete for the same cards, at one moment.
+#[derive(Default)]
 pub struct Jobs {
-    /// Cards reserved for running jobs.
+    /// The job that these were started in, and its cards. All other jobs
+    /// compete for the cards of the host.
+    pub inside: Option<(u32, Vec<usize>)>,
+    /// Cards reserved for the running ones.
     pub reserved: Claims,
     /// Jobs that wait for cards, in the order in which they take turns.
     pub waiting: Vec<Waiting>,
@@ -85,6 +90,15 @@ impl Jobs {
         let urgent = |job: &Waiting| job.request.wait.priority >= request.wait.priority;
         &self.waiting[..self.waiting.partition_point(urgent)]
     }
+
+    /// The part of `usage` that these jobs may see.
+    pub fn limit(&self, usage: &AllUsage) -> AllUsage {
+        let mut usage = usage.clone();
+        if let Some((_, cards)) = &self.inside {
+            usage.retain(cards);
+        }
+        usage
+    }
 }
 
 /// The last of the jobs `ahead` that leaves nothing for `request`.
@@ -129,9 +143,13 @@ impl Queue {
     ///
     /// `args` are the arguments of the gq command that asked for it. The job
     /// only starts once the jobs `after` have succeeded.
+    ///
+    /// In the foreground of another job, it would wait forever for cards that
+    /// this one keeps until it has ended. So it uses those instead.
     pub fn submit(&self, args: Vec<String>, background: bool, after: Vec<u32>) -> Result<Job> {
         let gq = Process::current().context("cannot read /proc")?;
         let dir = env::current_dir().ok();
+        let inside = self.outer_jobs().first().filter(|_| !background).copied();
         let locked = self.lock()?;
         for record in self.records()? {
             if record.is_leftover() && !self.is_alive(record.id) {
@@ -148,6 +166,7 @@ impl Queue {
             dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
             background,
             after,
+            inside,
             gq,
             gpus: None,
             submitted: now(),
@@ -180,18 +199,37 @@ impl Queue {
         })
     }
 
-    /// The jobs that are alive now.
-    pub fn jobs(&self) -> Result<Jobs> {
-        let mut jobs = Jobs {
-            reserved: Claims::new(),
-            waiting: Vec::new(),
-            held: Vec::new(),
-        };
-        for record in self.records()? {
-            let id = record.id;
-            if !self.is_alive(id) {
-                continue;
+    /// The jobs that are alive now and compete with those that were started
+    /// `inside` a job. Without one, or if it has ended, that is with all jobs
+    /// on the host.
+    pub fn jobs(&self, inside: Option<u32>) -> Result<Jobs> {
+        let mut groups = self.groups()?;
+        let nested = inside.and_then(|_| groups.remove(&inside));
+        Ok(nested.or_else(|| groups.remove(&None)).unwrap_or_default())
+    }
+
+    /// All jobs that are alive now, by the job that they were started in.
+    pub fn groups(&self) -> Result<BTreeMap<Option<u32>, Jobs>> {
+        let mut records = self.records()?;
+        records.retain(|record| self.is_alive(record.id));
+        let mut groups = BTreeMap::from([(None, Jobs::default())]);
+        for record in &records {
+            if let Some(cards) = &record.gpus {
+                let inside = Some((record.id, cards.clone()));
+                let jobs = Jobs {
+                    inside,
+                    ..Jobs::default()
+                };
+                groups.insert(Some(record.id), jobs);
             }
+        }
+        for record in records {
+            let id = record.id;
+            // A job that has outlived the one around it is on its own.
+            let inside = record.inside.filter(|id| groups.contains_key(&Some(*id)));
+            let Some(jobs) = groups.get_mut(&inside) else {
+                continue;
+            };
             if let Some(cards) = &record.gpus {
                 jobs.reserved
                     .extend(cards.iter().map(|&card| (card, Claim::Running(id))));
@@ -214,8 +252,29 @@ impl Queue {
                 jobs.held.push((job, after));
             }
         }
-        jobs.waiting.sort_unstable_by_key(Waiting::turn);
-        Ok(jobs)
+        for jobs in groups.values_mut() {
+            jobs.waiting.sort_unstable_by_key(Waiting::turn);
+        }
+        Ok(groups)
+    }
+
+    /// The running jobs that this process is part of, the innermost one first.
+    pub fn outer_jobs(&self) -> Vec<u32> {
+        let running = |id| {
+            let job = self.get(id).ok().flatten()?;
+            (job.state == State::Running).then_some(job.record)
+        };
+        let innermost = env::var("GQ_JOB_ID")
+            .ok()
+            .and_then(|id| running(id.parse().ok()?))
+            // The variables may come from another queue.
+            .filter(|job| {
+                let cards = job.gpus.iter().flatten().join(",");
+                env::var("GQ_CARDS").is_ok_and(|own| own == cards)
+            });
+        iter::successors(innermost, |job| running(job.inside?))
+            .map(|job| job.id)
+            .collect()
     }
 
     /// Whether the job `id` still waits for cards.
@@ -229,23 +288,22 @@ impl Queue {
 
     /// Tells the waiting jobs that may be able to start to look again.
     pub fn wake(&self) {
-        let jobs = match self.jobs() {
-            Ok(jobs) => jobs,
-            Err(err) => {
-                // They also look by themselves now and then.
-                log::debug!("cannot wake up waiting jobs: {err:#}");
-                return;
+        let groups = self.groups().unwrap_or_else(|err| {
+            // They also look by themselves now and then.
+            log::debug!("cannot wake up waiting jobs: {err:#}");
+            BTreeMap::new()
+        });
+        for jobs in groups.values() {
+            for (position, job) in jobs.waiting.iter().enumerate() {
+                if blocker(&jobs.waiting[..position], &job.request).is_none() {
+                    job.wake();
+                }
             }
-        };
-        for (position, job) in jobs.waiting.iter().enumerate() {
-            if blocker(&jobs.waiting[..position], &job.request).is_none() {
-                job.wake();
-            }
-        }
-        for (job, after) in &jobs.held {
-            // It need not wait any longer for one that did not succeed.
-            if !after.iter().all(|&id| self.is_alive(id)) {
-                job.wake();
+            for (job, after) in &jobs.held {
+                // It need not wait any longer for one that did not succeed.
+                if !after.iter().all(|&id| self.is_alive(id)) {
+                    job.wake();
+                }
             }
         }
     }

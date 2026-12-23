@@ -74,6 +74,11 @@ impl Job {
         &self.record.after
     }
 
+    /// The job that this one was started in.
+    pub const fn inside(&self) -> Option<u32> {
+        self.record.inside
+    }
+
     /// Whether the job runs in the background, with its output in a log file.
     pub const fn is_background(&self) -> bool {
         self.record.background

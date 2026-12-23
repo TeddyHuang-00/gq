@@ -76,7 +76,7 @@ Then everything the job has started is killed, so no forgotten worker stays on t
 
 The same happens to processes that are left when a command ends by itself, as after a crash.
 A background job is over when its command is, so do not use `gq add` to start a server that puts itself into the background.
-Jobs that a job has added are not affected.
+Jobs that a job has added with `gq add` are not affected.
 
 ## Wait for jobs
 

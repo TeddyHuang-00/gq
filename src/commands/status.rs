@@ -44,10 +44,11 @@ const SHOWN: usize = 10;
 const HEADERS: [&str; 5] = ["Job", "State", "GPUs", "Time", "Command"];
 
 /// CSV headers, in column order.
-const CSV_HEADERS: [&str; 12] = [
+const CSV_HEADERS: [&str; 13] = [
     "id",
     "state",
     "priority",
+    "inside",
     "gpus",
     "exit_code",
     "note",
@@ -65,6 +66,8 @@ struct Row {
     id: u32,
     state: State,
     priority: i32,
+    /// The job that this one was started in, and whose cards it uses.
+    inside: Option<u32>,
     /// The cards that are, or were, reserved for the job.
     gpus: Vec<usize>,
     /// The exit code of the command, or that of gq if the command never ran.
@@ -100,6 +103,7 @@ impl Row {
             id: record.id,
             state: *state,
             priority: request.as_ref().map_or(0, |request| request.wait.priority),
+            inside: record.inside,
             gpus: record.gpus.clone().unwrap_or_default(),
             exit_code: ended.map(|ending| ending.code),
             note: note.or_else(|| ended?.note.clone()),
@@ -119,6 +123,7 @@ impl Row {
             self.id,
             self.state,
             self.priority,
+            self.inside,
             self.gpus.iter().join(" "),
             self.exit_code,
             &self.note,
@@ -176,6 +181,21 @@ impl Row {
         parts.join(" ")
     }
 
+    /// What a table should say about the job besides its command.
+    fn notes(&self) -> String {
+        let mut notes = Vec::new();
+        if self.state == State::Waiting && self.priority != 0 {
+            notes.push(format!("priority {}", self.priority));
+        }
+        if let Some(outer) = self.inside
+            && matches!(self.state, State::Waiting | State::Running)
+        {
+            notes.push(format!("inside job {outer}"));
+        }
+        notes.extend(self.note.clone());
+        notes.join("; ")
+    }
+
     fn sentence(&self) -> String {
         let verb = match self.state {
             State::Failed => "",
@@ -202,6 +222,7 @@ impl Row {
         if self.priority != 0 {
             lines.push(("Priority", self.priority.to_string()));
         }
+        lines.extend(self.inside.map(|outer| ("Inside", format!("job {outer}"))));
         lines.push(("Command", shell(&self.command)));
         lines.extend(self.directory.clone().map(|dir| ("Directory", dir)));
         let log = self.log.as_ref().map(|log| log.display().to_string());
@@ -377,9 +398,7 @@ fn render_pretty(rows: &[Row], width: Option<usize>, color: bool) -> String {
     for (cells, row) in table[1..].iter_mut().zip(rows) {
         cells[1] = row.state_cell(color);
         cells[4] = fit(&shell(&row.command), room);
-        let urgency = (row.state == State::Waiting && row.priority != 0)
-            .then(|| format!("priority {}", row.priority));
-        let notes = urgency.iter().chain(&row.note).join("; ");
+        let notes = row.notes();
         if !notes.is_empty() {
             let note = fit(&notes, room);
             cells[4].push('\n');
@@ -433,6 +452,7 @@ mod tests {
             id,
             state,
             priority: 0,
+            inside: None,
             gpus: Vec::new(),
             exit_code: None,
             note: None,

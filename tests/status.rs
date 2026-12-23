@@ -46,7 +46,10 @@ fn tells_why_jobs_wait() -> Result<()> {
     let csv = text(&run(&stub, &["status", "--format", "csv", "2-3"])?.stdout);
     let lines = csv.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3, "{csv}");
-    assert!(lines[2].starts_with("3,waiting,0,,,behind job 2,"), "{csv}");
+    assert!(
+        lines[2].starts_with("3,waiting,0,,,,behind job 2,"),
+        "{csv}"
+    );
     assert!(lines[2].contains(",,,true,"), "{csv}");
     holder.finish()?;
     Ok(())

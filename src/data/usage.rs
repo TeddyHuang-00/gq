@@ -32,6 +32,7 @@ pub struct UsageInfo {
     pub apps: AppCount,
 }
 
+#[derive(Clone)]
 pub struct AllUsage {
     cards: BTreeMap<usize, UsageInfo>,
     /// Card UUID to index, used to attribute compute apps to cards.
@@ -192,6 +193,11 @@ impl AllUsage {
             )?);
         }
         Ok(outputs)
+    }
+
+    /// Forgets all cards except `cards`.
+    pub fn retain(&mut self, cards: &[usize]) {
+        self.cards.retain(|card, _| cards.contains(card));
     }
 
     /// Runs `nvidia-smi` to get usage info and aggregate over time.

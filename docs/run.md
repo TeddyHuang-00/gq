@@ -192,6 +192,26 @@ Reservations live in `~/.local/state/gq/<hostname>`, with lock files in `/tmp/gq
 [cli.md](cli.md#environment-variables) lists the variables that move them.
 Programs that were not started through `gq` reserve nothing; `gq` only notices them through the [filters](filters.md).
 
+## Runs inside a job
+
+A `gq run` that is started by the command of another job uses the cards of that job.
+So a shell or a script can hold a few cards and share them out:
+
+```sh
+gq run -k 4 -- bash
+# In this shell:
+gq run -k 2 -- torchrun --nproc_per_node=2 train.py &
+gq run -- python eval.py
+```
+
+These runs take turns on the cards among themselves, and the rest of the queue does not concern them.
+They never use other cards, so a higher `-k` than that of the job around them is an impossible request and exits 64.
+`gq add` is different: its jobs are on their own, wherever they come from.
+
+`gq` recognizes the job by `GQ_JOB_ID`, so `env -u GQ_JOB_ID gq run ...` asks for other cards.
+Beware that the job around it keeps its own in the meantime.
+On a busy host, several of these can end up waiting for each other forever.
+
 ## Execution
 
 The command is spawned directly, without a shell.

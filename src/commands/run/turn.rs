@@ -15,7 +15,7 @@ use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
     data::{AllUsage, LinkProfile, Topology},
     options::cli::Request,
-    queue::{Claims, Job, Links, Queue, Shortage, State, Waiting, blocker, claim, decide},
+    queue::{Claims, Job, Jobs, Links, Queue, Shortage, State, Waiting, blocker, claim, decide},
     writer::duration,
 };
 
@@ -121,7 +121,9 @@ impl<'a> Turn<'a> {
                 } else if announced || self.otherwise == Otherwise::Wait {
                     log::info!("waiting: {reason}");
                 } else {
-                    notice!("job {} is queued: {reason}", job.id());
+                    let place = job.inside().map(|outer| format!(" inside job {outer}"));
+                    let place = place.unwrap_or_default();
+                    notice!("job {} is queued{place}: {reason}", job.id());
                     announced = true;
                 }
             }
@@ -160,11 +162,11 @@ impl<'a> Turn<'a> {
         if let Some(exit) = self.interrupted() {
             return Ok(exit);
         }
-        let usage = probed?;
-        if let Some(Look::GiveUp(exit)) = self.check(&usage)? {
+        let jobs = queue.jobs(queue.outer_jobs().first().copied())?;
+        let usage = jobs.limit(&probed?);
+        if let Some(Look::GiveUp(exit)) = self.check(&jobs, &usage)? {
             return Ok(exit);
         }
-        let jobs = queue.jobs()?;
         let ahead = jobs.ahead_of_new(self.request);
         self.query_links_for(ahead);
         let no_links = Links::default();
@@ -197,10 +199,11 @@ impl<'a> Turn<'a> {
             return Ok(look);
         }
         if self.checked {
-            self.blocker = match self.blocker.filter(|&id| queue.is_waiting(id)) {
-                Some(id) => Some(id),
-                None => blocker(queue.jobs()?.ahead_of(job.id()), self.request),
-            };
+            self.blocker = self.blocker.filter(|&id| queue.is_waiting(id));
+            if self.blocker.is_none() {
+                let jobs = queue.jobs(job.inside())?;
+                self.blocker = blocker(jobs.ahead_of(job.id()), self.request);
+            }
             if let Some(id) = self.blocker {
                 return Ok(Look::Wait(Some(behind(id))));
             }
@@ -226,10 +229,12 @@ impl<'a> Turn<'a> {
                 return Ok(Look::Wait(None));
             }
         };
-        if let Some(look) = self.check(&usage)? {
+        let jobs = queue.jobs(job.inside())?;
+        let usage = jobs.limit(&usage);
+        if let Some(look) = self.check(&jobs, &usage)? {
             return Ok(look);
         }
-        self.query_links_for(queue.jobs()?.ahead_of(job.id()));
+        self.query_links_for(jobs.ahead_of(job.id()));
         let no_links = Links::default();
         let links = self.links.as_ref().unwrap_or(&no_links);
 
@@ -237,7 +242,7 @@ impl<'a> Turn<'a> {
         // still loading shows up in the queue alone, so look there and reserve
         // before any other gq process can.
         let locked = queue.lock()?;
-        let jobs = queue.jobs()?;
+        let jobs = queue.jobs(job.inside())?;
         let mut claims = jobs.reserved.clone();
         for ahead in jobs.ahead_of(job.id()) {
             claim(&mut claims, ahead.id, &ahead.request, &usage, links);
@@ -276,9 +281,9 @@ impl<'a> Turn<'a> {
         Ok(Some(Look::Wait(Some(after(&self.after)))))
     }
 
-    /// Checks the request against the present cards. Returns `None` when they
-    /// can satisfy it.
-    fn check(&mut self, usage: &AllUsage) -> Result<Option<Look>> {
+    /// Checks the request against the cards that `jobs` can use. Returns `None`
+    /// when they can satisfy it.
+    fn check(&mut self, jobs: &Jobs, usage: &AllUsage) -> Result<Option<Look>> {
         let filter = &self.request.filter;
         let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
         if present.is_empty() {
@@ -311,6 +316,10 @@ impl<'a> Turn<'a> {
             }
         }
         if let Some(problem) = self.request.shortfall(indices.len(), &present) {
+            let outer = jobs.inside.as_ref().map(|(outer, _)| {
+                format!("; a run inside job {outer} can only use the GPUs of that job")
+            });
+            let problem = problem + &outer.unwrap_or_default();
             if first {
                 return Ok(Some(Look::GiveUp(Exit::because(USAGE_ERROR, problem))));
             }
@@ -412,35 +421,47 @@ pub struct Outlook {
 
 /// Plans for the waiting jobs the way they do it themselves.
 pub fn outlook(queue: &Queue, usage: &AllUsage) -> Result<Outlook> {
-    let jobs = queue.jobs()?;
-    let links = links_for(&jobs.waiting, None).unwrap_or_default();
-    let mut claims = jobs.reserved;
-    let held = jobs
-        .held
-        .iter()
-        .map(|(job, others)| (job.id, after(others)));
-    let mut reasons = held.collect::<BTreeMap<_, _>>();
-    for (position, job) in jobs.waiting.iter().enumerate() {
-        let plan = || match decide(&job.request, usage, &links, &claims) {
-            Ok(_) => {
-                // The job looks at the cards only now and then.
-                job.wake();
-                "about to start".to_owned()
-            }
-            Err(shortage) => with_advice(shortage),
-        };
-        let ahead = &jobs.waiting[..position];
-        let reason = blocker(ahead, &job.request).map_or_else(plan, behind);
-        reasons.insert(job.id, reason);
-        claim(&mut claims, job.id, &job.request, usage, &links);
+    let groups = queue.groups()?;
+    let waiting = groups.values().flat_map(|jobs| &jobs.waiting);
+    let links = links_for(waiting, None).unwrap_or_default();
+    let mut outlook = Outlook::default();
+    for jobs in groups.values() {
+        let usage = jobs.limit(usage);
+        let mut claims = jobs.reserved.clone();
+        let held = jobs
+            .held
+            .iter()
+            .map(|(job, others)| (job.id, after(others)));
+        outlook.reasons.extend(held);
+        for (position, job) in jobs.waiting.iter().enumerate() {
+            let plan = || match decide(&job.request, &usage, &links, &claims) {
+                Ok(_) => {
+                    // The job looks at the cards only now and then.
+                    job.wake();
+                    "about to start".to_owned()
+                }
+                Err(shortage) => with_advice(shortage),
+            };
+            let ahead = &jobs.waiting[..position];
+            let reason = blocker(ahead, &job.request).map_or_else(plan, behind);
+            outlook.reasons.insert(job.id, reason);
+            claim(&mut claims, job.id, &job.request, &usage, &links);
+        }
+        if jobs.inside.is_none() {
+            outlook.claims = claims;
+        }
     }
-    Ok(Outlook { claims, reasons })
+    Ok(outlook)
 }
 
 /// Reads the links between the cards if one of `jobs` depends on them, to know
 /// which cards it can use.
-fn links_for(jobs: &[Waiting], deadline: Option<Instant>) -> Option<Links> {
-    if !jobs.iter().any(|job| job.request.select.needs_topology()) {
+fn links_for<'a>(
+    jobs: impl IntoIterator<Item = &'a Waiting>,
+    deadline: Option<Instant>,
+) -> Option<Links> {
+    let mut jobs = jobs.into_iter();
+    if !jobs.any(|job| job.request.select.needs_topology()) {
         return None;
     }
     let topology = Topology::query_with_deadline(deadline)

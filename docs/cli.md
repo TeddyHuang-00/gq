@@ -223,7 +223,8 @@ With one GPU it warns that the topology cannot be determined and exits 0.
 - `json` prints a compact JSON array of objects.
 - `csv` prints a header row followed by one row per card.
 
-`gq status` output has the columns or fields `id`, `state`, `priority`, `gpus`, `exit_code`, `note`, `submitted`, `started`, `ended`, `command`, `directory`, and `log`.
+`gq status` output has the columns or fields `id`, `state`, `priority`, `inside`, `gpus`, `exit_code`, `note`, `submitted`, `started`, `ended`, `command`, `directory`, and `log`.
+`inside` is the job whose cards a [run inside a job](run.md#runs-inside-a-job) uses.
 `note` is the reason why a job waits, or what went wrong.
 Times are in seconds since the epoch.
 `gpus` and `command` are arrays in JSON; in CSV, cards are separated by spaces and the command is quoted for a shell.

@@ -1,6 +1,6 @@
 //! Waits until jobs have ended.
 
-use std::{env, thread, time::Duration};
+use std::{thread, time::Duration};
 
 use anyhow::Result;
 
@@ -21,10 +21,11 @@ impl Wait {
         let queue = Queue::find()?;
         let jobs = if self.jobs.is_empty() {
             // A job that waits for itself would wait forever.
-            let own = env::var("GQ_JOB_ID").ok().and_then(|id| id.parse().ok());
+            let own = queue.outer_jobs();
             let mut jobs = queue.all()?;
             jobs.retain(|job| {
-                matches!(job.state, State::Waiting | State::Running) && Some(job.record.id) != own
+                matches!(job.state, State::Waiting | State::Running)
+                    && !own.contains(&job.record.id)
             });
             jobs
         } else {

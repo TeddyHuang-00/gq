@@ -24,6 +24,8 @@ pub struct Record {
     pub background: bool,
     /// The jobs that have to succeed before this one starts.
     pub after: Vec<u32>,
+    /// The job that this one was started in. It shares the cards of that one.
+    pub inside: Option<u32>,
     /// The gq process that looks after the job.
     pub gq: Process,
     /// Cards reserved for the job, once it runs.

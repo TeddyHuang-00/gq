@@ -164,6 +164,7 @@ pub fn gq(stub: &Path) -> Command {
     command
         .env("GQ_NVIDIA_SMI", stub)
         .env("XDG_CONFIG_HOME", &config_home)
+        .env_remove("GQ_JOB_ID")
         .env("GQ_STATE_DIR", config_home.with_file_name("state"))
         .env("GQ_RUNTIME_DIR", config_home.with_file_name("locks"))
         .env_remove("RUST_LOG")
