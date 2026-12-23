@@ -5,89 +5,32 @@
 //! kernel releases it with the last process that holds it, so a killed job
 //! never leaves a card reserved and there is nothing to clean up by hand.
 
+mod job;
 mod lock;
 mod paths;
 mod plan;
+mod record;
 
 use std::{
-    cell::Cell,
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
-    path::{Path, PathBuf},
-    process::{Child, Command},
-    time::{Duration, Instant, SystemTime},
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
-use rustix::{
-    io::{FdFlags, fcntl_setfd},
-    process::Signal,
-};
-use serde::{Deserialize, Serialize};
+use rustix::process::Signal;
 
-pub use self::plan::{Claim, Claims, Links, Shortage, claim, decide};
-use crate::{
-    options::cli::{Cli, Commands, Request},
-    process::Process,
+use self::record::Record;
+pub use self::{
+    job::{Job, REFRESH},
+    plan::{Claim, Claims, Links, Shortage, claim, decide},
 };
-
-/// How often a job shows that its lock file is not a leftover.
-pub const REFRESH: Duration = Duration::from_secs(3600);
+use crate::{options::cli::Request, process::Process};
 
 /// How many ended `gq run` jobs to remember. Background jobs, which have a log,
 /// are never forgotten without being asked to.
 const FOREGROUND_HISTORY: usize = 100;
-
-/// What gq remembers about a job.
-#[derive(Debug, Deserialize, Serialize)]
-struct Record {
-    id: u32,
-    /// The arguments of the gq command that made the job. They say what it
-    /// asks for, so there is no second format to keep in step with the options.
-    args: Vec<String>,
-    /// Where that command was run, if known.
-    dir: Option<String>,
-    /// Whether it was `gq add`, so that the output is in a log file.
-    background: bool,
-    /// The gq process that looks after the job.
-    gq: Process,
-    /// Cards reserved for the job, once it runs.
-    gpus: Option<Vec<usize>>,
-    /// When the job entered the queue, in seconds since the epoch.
-    submitted: u64,
-    /// When the command started.
-    started: Option<u64>,
-    /// How the job ended.
-    ended: Option<Ending>,
-}
-
-/// How a job ended.
-#[derive(Debug, Deserialize, Serialize)]
-struct Ending {
-    at: u64,
-    /// The exit code of the command, or that of gq if the command never ran.
-    code: u8,
-    /// What went wrong, if the code does not say it all.
-    note: Option<String>,
-}
-
-impl Record {
-    /// What the job asks for, unless another version of gq wrote the record.
-    fn request(&self) -> Option<Request> {
-        let program = std::iter::once("gq");
-        let cli = Cli::try_parse_from(program.chain(self.args.iter().map(String::as_str)));
-        match cli.map(|cli| cli.command) {
-            Ok(Commands::Run(run)) => Some(run.request),
-            Ok(Commands::Add(add)) => Some(add.request),
-            _ => {
-                log::debug!("cannot tell what job {} asks for", self.id);
-                None
-            }
-        }
-    }
-}
 
 /// The jobs that are alive, at one moment.
 pub struct Jobs {
@@ -161,51 +104,37 @@ impl Queue {
             let never_ran = !record.background && record.gpus.is_none();
             if never_ran && !self.is_alive(record.id) {
                 log::debug!("job {} is gone; forgetting it", record.id);
-                remove(&self.record_path(record.id));
+                record::remove(&self.record_path(record.id));
             }
         }
         let id = locked.next_id()?;
         // Take the lock first: a record without one belongs to a dead job.
-        let job = Job {
-            queue: self.clone(),
-            lock: lock::acquire(&self.lock_path(id))?,
-            refreshed: Cell::new(Instant::now()),
-            keep: false,
-            record: Record {
-                id,
-                args,
-                dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
-                background,
-                gq,
-                gpus: None,
-                submitted: now(),
-                started: None,
-                ended: None,
-            },
+        let lock = lock::acquire(&self.lock_path(id))?;
+        let record = Record {
+            id,
+            args,
+            dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
+            background,
+            gq,
+            gpus: None,
+            submitted: record::now(),
+            started: None,
+            ended: None,
         };
-        job.save()?;
-        Ok(job)
+        Job::new(self, lock, record, false)
     }
 
     /// Takes over the job `id` from the gq process that submitted it and
     /// passed on its `lock`.
     pub fn adopt(&self, id: u32, lock: File) -> Result<Job> {
         let path = self.record_path(id);
-        let mut record = read(&path)?.with_context(|| format!("there is no job {id}"))?;
+        let mut record = record::read(&path)?.with_context(|| format!("there is no job {id}"))?;
         ensure!(
             lock::is_ours(&lock, &self.lock_path(id)),
             "job {id} belongs to another process"
         );
         record.gq = Process::current().context("cannot read /proc")?;
-        let job = Job {
-            queue: self.clone(),
-            lock,
-            refreshed: Cell::new(Instant::now()),
-            keep: true,
-            record,
-        };
-        job.save()?;
-        Ok(job)
+        Job::new(self, lock, record, true)
     }
 
     /// Keeps every other gq process from reserving cards until the result is
@@ -250,7 +179,7 @@ impl Queue {
     pub fn is_waiting(&self, id: u32) -> bool {
         self.is_alive(id)
             && matches!(
-                read(&self.record_path(id)),
+                record::read(&self.record_path(id)),
                 Ok(Some(record)) if record.gpus.is_none() && !record.gq.is_stopped()
             )
     }
@@ -291,7 +220,7 @@ impl Queue {
             if path.extension().is_none_or(|extension| extension != "json") {
                 continue;
             }
-            match read(&path) {
+            match record::read(&path) {
                 Ok(Some(record)) => records.push(record),
                 // The job ended after the directory was listed.
                 Ok(None) => {}
@@ -333,7 +262,7 @@ impl Queue {
         ids.sort_unstable();
         let excess = ids.len().saturating_sub(FOREGROUND_HISTORY);
         for &id in &ids[..excess] {
-            remove(&self.history_path(id));
+            record::remove(&self.history_path(id));
         }
     }
 }
@@ -347,11 +276,10 @@ pub struct Locked<'queue> {
 impl Locked<'_> {
     /// Reserves `gpus` for `job` until it ends, and lets the next one decide.
     pub fn start(self, job: &mut Job, gpus: Vec<usize>) -> Result<()> {
-        job.record.gpus = Some(gpus);
-        job.record.started = Some(now());
-        job.save()?;
+        job.start(gpus)?;
+        let queue = self.queue;
         drop(self);
-        job.queue.wake();
+        queue.wake();
         Ok(())
     }
 
@@ -373,167 +301,7 @@ impl Locked<'_> {
         {
             id = id.checked_add(1).context("no job id left")?;
         }
-        write(&path, &id.to_string())?;
+        record::write(&path, &id.to_string())?;
         Ok(id)
-    }
-}
-
-/// A job of this process. Dropping it takes it out of the queue, except for a
-/// background job that has not ended properly.
-pub struct Job {
-    queue: Queue,
-    record: Record,
-    lock: File,
-    /// When the lock was last shown to be in use.
-    refreshed: Cell<Instant>,
-    /// Whether the record outlives an unexpected end of this process.
-    keep: bool,
-}
-
-impl Job {
-    pub const fn id(&self) -> u32 {
-        self.record.id
-    }
-
-    /// The arguments of the gq command that made the job.
-    pub fn args(&self) -> &[String] {
-        &self.record.args
-    }
-
-    /// What the job asks for, if this version of gq understands it.
-    pub fn request(&self) -> Option<Request> {
-        self.record.request()
-    }
-
-    /// Whether the job runs in the background, with its output in a log file.
-    pub const fn is_background(&self) -> bool {
-        self.record.background
-    }
-
-    pub fn log_path(&self) -> PathBuf {
-        self.queue.log_path(self.id())
-    }
-
-    /// Opens the log file so that several processes can add to it.
-    pub fn open_log(&self) -> Result<File> {
-        let path = self.log_path();
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("cannot open the log file {}", path.display()))
-    }
-
-    /// The job's lock, for a process that is going to adopt the job.
-    pub fn share_lock(&self) -> Result<File> {
-        self.lock.try_clone().context("cannot share the job's lock")
-    }
-
-    /// Leaves the job to the process that has adopted it.
-    pub const fn leave(self) {
-        // Dropping the job would take it out of the queue.
-        std::mem::forget(self);
-    }
-
-    /// Moves the job to the history.
-    pub fn end(mut self, code: u8, note: Option<String>) -> Result<()> {
-        self.record.ended = Some(Ending {
-            at: now(),
-            code,
-            note,
-        });
-        write(
-            &self.queue.history_path(self.id()),
-            &serde_json::to_string(&self.record)?,
-        )?;
-        self.keep = false;
-        if !self.is_background() {
-            self.queue.trim_history();
-        }
-        Ok(())
-    }
-
-    /// Cards reserved for the job; none while it waits.
-    pub fn gpus(&self) -> &[usize] {
-        self.record.gpus.as_deref().unwrap_or_default()
-    }
-
-    pub const fn queue(&self) -> &Queue {
-        &self.queue
-    }
-
-    fn save(&self) -> Result<()> {
-        write(
-            &self.queue.record_path(self.record.id),
-            &serde_json::to_string(&self.record)?,
-        )
-    }
-
-    /// Starts the job's command with a share in the job's lock. The cards then
-    /// stay reserved until the command ends, even if gq is killed first.
-    pub fn spawn(&self, command: &mut Command) -> io::Result<Child> {
-        fcntl_setfd(&self.lock, FdFlags::empty())?;
-        let child = command.spawn();
-        fcntl_setfd(&self.lock, FdFlags::CLOEXEC)?;
-        child
-    }
-
-    /// Keeps cleaners of old temporary files away from the lock. Call this
-    /// often; it only does something every now and then.
-    pub fn refresh(&self) {
-        if self.refreshed.get().elapsed() < REFRESH {
-            return;
-        }
-        self.refreshed.set(Instant::now());
-        if let Err(err) = self.lock.set_modified(SystemTime::now()) {
-            log::debug!("cannot refresh the lock of job {}: {err}", self.id());
-        }
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        if !self.keep {
-            remove(&self.queue.record_path(self.id()));
-        }
-        // Release explicitly: a background process that the command left
-        // behind can still hold the inherited lock file open.
-        lock::release(&self.lock);
-        remove(&self.queue.lock_path(self.id()));
-        self.queue.wake();
-    }
-}
-
-/// The time in seconds since the epoch.
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-/// Reads a job record, if it exists.
-fn read(path: &Path) -> Result<Option<Record>> {
-    match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("cannot parse {}", path.display())),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
-    }
-}
-
-/// Replaces `path` at once, so that readers never see half a file.
-fn write(path: &Path, contents: &str) -> Result<()> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, contents)
-        .and_then(|()| fs::rename(&temporary, path))
-        .with_context(|| format!("cannot write {}", path.display()))
-}
-
-fn remove(path: &Path) {
-    if let Err(err) = fs::remove_file(path)
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        log::warn!("cannot remove {}: {err}", path.display());
     }
 }
