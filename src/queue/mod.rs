@@ -21,14 +21,13 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::process::Signal;
 
-use self::record::Record;
 pub use self::{
     job::{Job, REFRESH},
     plan::{Claim, Claims, Links, Shortage, claim, decide},
-    record::{State, now},
+    record::{Record, State, now},
 };
 use crate::{options::cli::Request, process::Process};
 
@@ -254,15 +253,22 @@ impl Queue {
     /// The jobs in `ranges`, for another one that starts after them.
     pub fn prerequisites(&self, ranges: &[Range<usize>]) -> Result<Vec<u32>> {
         let jobs = self.select(ranges).context("cannot start after that")?;
-        for job in &jobs {
-            let hopeful = matches!(job.state, State::Waiting | State::Running | State::Done);
-            ensure!(
-                hopeful,
-                "cannot start after job {}, which did not succeed",
-                job.record.id
-            );
+        let ids = jobs.iter().map(|job| job.record.id).collect::<Vec<_>>();
+        self.check_prerequisites(&ids)?;
+        Ok(ids)
+    }
+
+    /// Checks that none of `jobs` has already ended without success.
+    pub fn check_prerequisites(&self, jobs: &[u32]) -> Result<()> {
+        for &id in jobs {
+            let problem = match self.get(id)?.map(|job| job.state) {
+                Some(State::Waiting | State::Running | State::Done) => continue,
+                Some(_) => "did not succeed",
+                None => "does not exist any more",
+            };
+            bail!("cannot start after job {id}, which {problem}");
         }
-        Ok(jobs.iter().map(|job| job.record.id).collect())
+        Ok(())
     }
 
     fn has_succeeded(&self, id: u32) -> bool {

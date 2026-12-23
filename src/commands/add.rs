@@ -46,7 +46,12 @@ const READY: &str = "ready";
 impl Add {
     /// Queues the command and prints the id of its job.
     pub fn execute(&self) -> Result<Exit> {
-        if let Some(exit) = obstacle(&self.request)? {
+        if let Some(exit) = mistake(&self.request) {
+            return Ok(exit);
+        }
+        self.request.warn_contradictions();
+        let usage = AllUsage::query(1).context("cannot check the request against the cards")?;
+        if let Some(exit) = shortage(&self.request, &usage) {
             return Ok(exit);
         }
         let args = env::args_os()
@@ -56,38 +61,49 @@ impl Add {
             .context("the arguments of a background job must be valid UTF-8")?;
         let queue = Queue::open()?;
         let after = queue.prerequisites(&self.request.wait.after)?;
-        let job = queue.submit(args, true, after)?;
-        let id = job.id();
-        detach(job)?;
-        if io::stdout().is_terminal() && log::log_enabled!(log::Level::Error) {
-            println!("job {id} is queued; `gq log -f {id}` follows its output");
-        } else {
-            println!("{id}");
-        }
+        let id = enqueue(&queue, args, after)?;
+        report(id, &format!("job {id} is queued"));
         Ok(Exit::OK)
     }
 }
 
-/// Finds what would make a job fail later, when nobody is watching.
-fn obstacle(request: &Request) -> Result<Option<Exit>> {
+/// Adds a job that runs in the background, in the present directory.
+pub(super) fn enqueue(queue: &Queue, args: Vec<String>, after: Vec<u32>) -> Result<u32> {
+    let job = queue.submit(args, true, after)?;
+    let id = job.id();
+    detach(job)?;
+    Ok(id)
+}
+
+/// Prints the id of a new job, for the user with some more words.
+pub(super) fn report(id: u32, sentence: &str) {
+    if io::stdout().is_terminal() && log::log_enabled!(log::Level::Error) {
+        println!("{sentence}; `gq log -f {id}` follows its output");
+    } else {
+        println!("{id}");
+    }
+}
+
+/// Finds a mistake that would make a job fail later, when nobody is watching.
+pub(super) fn mistake(request: &Request) -> Option<Exit> {
     if request.execute.command.is_empty() {
         let problem = "no command to run; pass it after `--`";
-        return Ok(Some(Exit::because(USAGE_ERROR, problem)));
+        return Some(Exit::because(USAGE_ERROR, problem));
     }
     if let Some(problem) = request.problem() {
-        return Ok(Some(Exit::because(USAGE_ERROR, problem)));
+        return Some(Exit::because(USAGE_ERROR, problem));
     }
-    if let Some(exit) = missing_program(&request.execute) {
-        return Ok(Some(exit));
-    }
-    request.warn_contradictions();
-    let usage = AllUsage::query(1).context("cannot check the request against the cards")?;
+    missing_program(&request.execute)
+}
+
+/// Checks that the host has the cards for a job, busy or not.
+pub(super) fn shortage(request: &Request, usage: &AllUsage) -> Option<Exit> {
     let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
     request.filter.warn_absent(&present);
-    let candidates = request.filter.candidates(&usage).len();
-    Ok(request
+    let candidates = request.filter.candidates(usage).len();
+    request
         .shortfall(candidates, &present)
-        .map(|problem| Exit::because(USAGE_ERROR, problem)))
+        .map(|problem| Exit::because(USAGE_ERROR, problem))
 }
 
 /// Looks up the program the way the system does when it starts the command.

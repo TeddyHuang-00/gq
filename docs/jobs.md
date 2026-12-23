@@ -86,6 +86,17 @@ gq wait && python summarize.py
 `gq wait` returns once all jobs have ended, or the given ones, as in `gq wait 9 11-13`.
 It fails if one of them failed.
 
+## Try again
+
+```sh
+gq retry 7
+gq retry 9-13
+```
+
+`gq retry` queues a job once more with the same options, command, and directory, but with the environment of the present shell.
+Of a range, it only repeats the jobs that have failed, were cancelled, or got lost in a reboot.
+Chained jobs stay a chain.
+
 ## What keeps a job going
 
 There is no daemon.
@@ -95,4 +106,4 @@ It has left your session, so the job goes on after you close the terminal or los
 - A few hosts stop all processes of users who log out: those with `KillUserProcesses=yes` in `logind.conf`.
   There, run `loginctl enable-linger` once and start jobs with `systemd-run --user --scope gq add ...`.
 - A reboot ends all jobs, and they do not start again by themselves.
-  `gq status` lists them as `lost`.
+  `gq status` lists them as `lost`, and `gq retry` queues them again.

@@ -16,6 +16,7 @@ flowchart TD
     GQ --> LOG["gq log [OPTIONS] [JOB]"]
     GQ --> CANCEL["gq cancel [OPTIONS] JOB..."]
     GQ --> WAIT["gq wait [JOB]..."]
+    GQ --> RETRY["gq retry [OPTIONS] JOB..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -147,6 +148,26 @@ gq wait [JOB]...
 Without `JOB`, it waits for all jobs of yours that wait or run at that moment.
 It exits with the code of the first job that failed, or 0 if none did.
 If nobody knows the code of a job, because it was killed with its `gq` process or gave up in the queue as a `gq run`, that code is 1.
+
+## gq retry
+
+```text
+gq retry [OPTIONS] JOB...
+```
+
+`gq retry` queues jobs again that have failed, were cancelled, or got lost, and prints the ids of the new jobs.
+`JOB` is an id or an inclusive range, such as `3` or `5-7`.
+Each new job runs in the background, also if the old one was a `gq run`, with the same options, command, and directory.
+It gets the environment of the shell that runs `gq retry`.
+
+Jobs that still wait or run are skipped, and so are those that have succeeded unless `--force` is given.
+Of jobs that depend on each other through `--after`, the new ones depend on each other in the same way.
+If one of the jobs cannot be repeated, for example because its directory is gone, none is.
+The exit code is that of `gq add`, and 1 if there was nothing to retry.
+
+| Option        | Default | Meaning                               |
+| ------------- | ------- | ------------------------------------- |
+| `-f, --force` | off     | Also repeat jobs that have succeeded. |
 
 ## gq list
 

@@ -193,6 +193,26 @@ pub struct Wait {
     pub jobs: Vec<Range<usize>>,
 }
 
+/// Queues jobs again that have failed, were cancelled, or got lost
+///
+/// Each one becomes a new background job with the same options, command, and
+/// directory. It gets the environment of this shell.
+#[derive(Args, Debug)]
+pub struct Retry {
+    /// The jobs to retry, for example `3,5-7`
+    #[arg(
+        value_name = "JOB",
+        value_parser = range::parse,
+        value_delimiter = ',',
+        required = true
+    )]
+    pub jobs: Vec<Range<usize>>,
+
+    /// Also repeat jobs that have succeeded
+    #[arg(short, long)]
+    pub force: bool,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -236,6 +256,7 @@ pub enum Commands {
     #[command(visible_alias = "kill")]
     Cancel(Cancel),
     Wait(Wait),
+    Retry(Retry),
     List(List),
     Topo(Topology),
 }
