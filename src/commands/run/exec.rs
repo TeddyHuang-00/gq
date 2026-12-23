@@ -25,7 +25,10 @@ use signal_hook::{
     low_level::pipe,
 };
 
-use crate::commands::Exit;
+use crate::{commands::Exit, queue::Job};
+
+/// How often a running job shows that its lock file is not a leftover.
+const REFRESH: Duration = Duration::from_secs(3600);
 
 /// Makes CUDA number the cards the way `nvidia-smi` does. By default CUDA puts
 /// the fastest card first, so on a host with mixed cards the same index can
@@ -111,7 +114,7 @@ impl Signals {
     }
 }
 
-/// Runs `command` with inherited stdio.
+/// Runs `command` on the cards of `job`, with inherited stdio.
 ///
 /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are always set to the ascending card
 /// list, and `CUDA_DEVICE_ORDER` to the order those indices refer to,
@@ -125,68 +128,65 @@ pub fn run(
     command: &[String],
     dir: Option<&Path>,
     env: &[(String, String)],
-    cards: &[usize],
+    job: &Job,
     signals: &Signals,
 ) -> Result<Exit> {
-    let mut prepared = prepare(command, dir, env, cards)?;
-    let mut child = match prepared.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            if err.raw_os_error() == Some(ENOEXEC) {
-                log::error!(
-                    "cannot start `{}`: {err}; the file is not an executable format",
-                    command[0]
-                );
-                return Ok(Exit::Code(ExitCode::from(126)));
-            }
-            if err.kind() == io::ErrorKind::NotFound
-                && let Some(dir) = dir
-                && !dir.is_dir()
-            {
-                log::error!(
-                    "cannot start `{}`: working directory {} disappeared: {err}",
-                    command[0],
-                    dir.display()
-                );
-                return Ok(Exit::Code(ExitCode::from(1)));
-            }
-            return match err.kind() {
-                io::ErrorKind::NotFound => {
-                    log::error!("cannot start `{}`: {err}", command[0]);
-                    Ok(Exit::Code(ExitCode::from(127)))
-                }
-                io::ErrorKind::PermissionDenied => {
-                    log::error!("cannot start `{}`: {err}", command[0]);
-                    Ok(Exit::Code(ExitCode::from(126)))
-                }
-                _ => Err(err).with_context(|| format!("cannot start `{}`", command[0])),
-            };
-        }
-    };
+    let mut prepared = prepare(command, dir, env, job.gpus())?;
+    match job.spawn(&mut prepared) {
+        Ok(child) => supervise(child, job, signals)
+            .with_context(|| format!("cannot wait for `{}`", command[0])),
+        Err(err) => start_failure(&command[0], dir, err),
+    }
+}
 
+/// Reports why `program` did not start, with the exit code a shell would use.
+fn start_failure(program: &str, dir: Option<&Path>, err: io::Error) -> Result<Exit> {
+    if err.raw_os_error() == Some(ENOEXEC) {
+        log::error!("cannot start `{program}`: {err}; the file is not an executable format");
+        return Ok(Exit::Code(ExitCode::from(126)));
+    }
+    if err.kind() == io::ErrorKind::NotFound
+        && let Some(dir) = dir
+        && !dir.is_dir()
+    {
+        log::error!(
+            "cannot start `{program}`: working directory {} disappeared: {err}",
+            dir.display()
+        );
+        return Ok(Exit::Code(ExitCode::from(1)));
+    }
+    let code = match err.kind() {
+        io::ErrorKind::NotFound => 127,
+        io::ErrorKind::PermissionDenied => 126,
+        _ => return Err(err).with_context(|| format!("cannot start `{program}`")),
+    };
+    log::error!("cannot start `{program}`: {err}");
+    Ok(Exit::Code(ExitCode::from(code)))
+}
+
+/// Forwards signals to the job's command until it ends.
+fn supervise(mut child: Child, job: &Job, signals: &Signals) -> io::Result<Exit> {
     let mut forwarded = None;
+    let mut refreshed = Instant::now();
     let status = loop {
         // Reap first: this shrinks the signal-vs-exit race window in which a
         // forwarded signal could turn the child's own code into 128+n. It
         // does not eliminate it: a signal can still hit a zombie between this
         // try_wait and the kill below.
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(err) => {
-                return Err(err).with_context(|| format!("cannot wait for `{}`", command[0]));
-            }
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         if let Some(signal) = signals.take() {
             note_forwarded(&child, signal, &mut forwarded);
         }
-        signals.wait(None);
+        if refreshed.elapsed() >= REFRESH {
+            job.refresh();
+            refreshed = Instant::now();
+        }
+        signals.wait(Some(REFRESH));
     };
 
-    forwarded.map_or_else(
-        || Ok(exit_from_status(status)),
-        |signal| Ok(signal_exit(signal)),
-    )
+    Ok(forwarded.map_or_else(|| exit_from_status(status), signal_exit))
 }
 
 /// Maps a signalled process to the conventional 128+signal exit status.
@@ -280,10 +280,6 @@ mod tests {
 
     use super::*;
 
-    fn signals() -> Signals {
-        Signals::install().unwrap_or_else(|error| panic!("{error:#}"))
-    }
-
     fn temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -324,19 +320,31 @@ mod tests {
         Ok(())
     }
 
+    /// The exit code for a program that must not start.
+    fn failed_start(program: &str, dir: Option<&Path>) -> Result<ExitCode> {
+        match prepare(&[program.to_owned()], dir, &[], &[])?.spawn() {
+            Ok(mut child) => bail!("{program} started and ended with {}", child.wait()?),
+            Err(err) => Ok(start_failure(program, dir, err)?.code()),
+        }
+    }
+
     #[test]
-    fn propagates_child_exit_code() -> Result<()> {
-        let command = ["/bin/sh", "-c", "exit 42"].map(str::to_owned);
-        let exit = run(&command, None, &[], &[], &signals())?;
-        assert_eq!(exit.code(), ExitCode::from(42));
+    fn maps_the_status_of_a_finished_child() -> Result<()> {
+        for (script, code) in [("exit 0", 0), ("exit 42", 42), ("kill -9 $$", 137)] {
+            let status = Command::new("/bin/sh").args(["-c", script]).status()?;
+            assert_eq!(
+                exit_from_status(status).code(),
+                ExitCode::from(code),
+                "{script}"
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn maps_missing_program_to_127() -> Result<()> {
-        let command = ["gq-definitely-not-a-real-program"].map(str::to_owned);
-        let exit = run(&command, None, &[], &[], &signals())?;
-        assert_eq!(exit.code(), ExitCode::from(127));
+        let code = failed_start("gq-definitely-not-a-real-program", None)?;
+        assert_eq!(code, ExitCode::from(127));
         Ok(())
     }
 
@@ -346,11 +354,10 @@ mod tests {
         fs::write(&path, "#!/bin/sh\nexit 0\n")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
-        let command = [path.to_string_lossy().into_owned()];
-        let exit = run(&command, None, &[], &[], &signals());
+        let code = failed_start(&path.to_string_lossy(), None);
 
         fs::remove_file(&path)?;
-        assert_eq!(exit?.code(), ExitCode::from(126));
+        assert_eq!(code?, ExitCode::from(126));
         Ok(())
     }
 
@@ -360,26 +367,23 @@ mod tests {
         fs::write(&path, "not an executable format\n")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
 
-        let command = [path.to_string_lossy().into_owned()];
-        let exit = run(&command, None, &[], &[], &signals());
+        let code = failed_start(&path.to_string_lossy(), None);
 
         fs::remove_file(&path)?;
-        assert_eq!(exit?.code(), ExitCode::from(126));
+        assert_eq!(code?, ExitCode::from(126));
         Ok(())
     }
 
     #[test]
     fn maps_missing_working_directory_to_1() -> Result<()> {
-        let command = ["true"].map(str::to_owned);
-        let missing = temp_path("missing-dir");
-        let exit = run(&command, Some(&missing), &[], &[], &signals())?;
-        assert_eq!(exit.code(), ExitCode::from(1));
+        let code = failed_start("true", Some(&temp_path("missing-dir")))?;
+        assert_eq!(code, ExitCode::from(1));
         Ok(())
     }
 
     #[test]
     fn a_finished_child_does_not_cut_a_sleep_short() -> Result<()> {
-        let signals = signals();
+        let signals = Signals::install()?;
         let start = Instant::now();
         // Every probe ends with a SIGCHLD, before and during the sleep.
         Command::new("true").status()?;

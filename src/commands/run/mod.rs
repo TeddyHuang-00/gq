@@ -4,6 +4,8 @@ mod exec;
 mod selection;
 
 use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -13,9 +15,26 @@ use itertools::Itertools;
 
 use super::{Exit, TEMPORARY_FAILURE, USAGE_ERROR};
 use crate::{
-    data::{AllUsage, LinkProfile, Topology},
+    data::{AllUsage, LinkProfile, Topology, UsageInfo},
     options::{cli::SelectWaitAndExecute, select::Strategy},
+    queue::Queue,
 };
+
+/// What topology-aware selection knows about the links between cards.
+struct Links {
+    topology: Option<Topology>,
+    profile: LinkProfile,
+}
+
+/// Cards that pass the filter, by what keeps a run from using them.
+#[derive(Clone, Copy)]
+struct Supply {
+    candidates: usize,
+    /// Idle candidates that no job has reserved.
+    free: usize,
+    /// Candidates reserved for running jobs.
+    reserved: usize,
+}
 
 /// Outcome of one probe/select round.
 enum Round {
@@ -57,6 +76,11 @@ impl SelectWaitAndExecute {
                  GPU (use `-k 2` or more, or `--strategy first`)"
             );
         }
+        let queue = if self.execute.dry_run {
+            Queue::find()
+        } else {
+            Queue::open()
+        }?;
         let signals = exec::Signals::install()?;
         // The timeout is a wall-clock budget: start it before the one-time
         // topology query, so every `nvidia-smi` call is bounded by it.
@@ -90,6 +114,7 @@ impl SelectWaitAndExecute {
             return Ok(exit);
         }
 
+        let links = Links { topology, profile };
         let mut validated = false;
         let mut wait_log = WaitLog::default();
         loop {
@@ -109,14 +134,7 @@ impl SelectWaitAndExecute {
             let round = match probed {
                 Ok(usage) => {
                     validated = true;
-                    self.run_round(
-                        &usage,
-                        topology.as_ref(),
-                        &profile,
-                        first,
-                        &mut wait_log,
-                        &signals,
-                    )?
+                    self.run_round(&queue, &usage, &links, first, &mut wait_log, &signals)?
                 }
                 Err(error) if self.execute.dry_run => return Err(error),
                 Err(error) if self.wait.no_wait => {
@@ -212,9 +230,9 @@ impl SelectWaitAndExecute {
     /// Handles one successful probe: select and execute.
     fn run_round(
         &self,
+        queue: &Queue,
         usage: &AllUsage,
-        topology: Option<&Topology>,
-        profile: &LinkProfile,
+        links: &Links,
         first: bool,
         wait_log: &mut WaitLog,
         signals: &exec::Signals,
@@ -234,7 +252,7 @@ impl SelectWaitAndExecute {
             self.filter.log_candidates(&present, &indices);
             self.filter.log_idle_rule();
         }
-        if let Some(topology) = topology {
+        if let Some(topology) = &links.topology {
             let dimensions = topology.dimensions();
             if let Some(index) = candidates
                 .iter()
@@ -247,24 +265,7 @@ impl SelectWaitAndExecute {
                 );
             }
         }
-        let problem = if candidates.is_empty() {
-            Some(format!(
-                "no GPUs match the filter; present: {present:?}; check --include/--exclude"
-            ))
-        } else if candidates.len() < count {
-            let hint = if self.filter.has_index_filter() {
-                "lower -k or widen --include/--exclude"
-            } else {
-                "lower -k"
-            };
-            Some(format!(
-                "requested {count} GPUs but only {} candidates are available; {hint} (present: {present:?})",
-                candidates.len()
-            ))
-        } else {
-            None
-        };
-        if let Some(problem) = problem {
+        if let Some(problem) = self.shortfall(count, candidates.len(), &present) {
             if first {
                 log::error!("{problem}");
                 return Ok(Round::Done(Exit::Code(ExitCode::from(USAGE_ERROR))));
@@ -280,54 +281,118 @@ impl SelectWaitAndExecute {
         for (index, stats) in &candidates {
             self.filter.log_idle(*index, *stats);
         }
-        let idle = self.filter.idle_cards(&candidates);
-        let Some(selected) = self.select.select(&candidates, &idle, topology, profile) else {
-            return Ok(self
-                .handle_selection_miss(count, idle.len(), candidates.len(), topology, wait_log)
-                .map_or(Round::Wait, Round::Done));
+        // The probe only sees jobs that already use their cards. A job that
+        // is still loading shows up in the queue alone, so look there and
+        // reserve before any other gq process can.
+        let decision = if self.execute.dry_run {
+            None
+        } else {
+            Some(queue.lock()?)
         };
-        if self.execute.dry_run {
+        let selected = match self.select_free(&candidates, &queue.reserved()?, links) {
+            Ok(selected) => selected,
+            Err(supply) => {
+                return Ok(self
+                    .handle_selection_miss(count, supply, links, wait_log)
+                    .map_or(Round::Wait, Round::Done));
+            }
+        };
+        let Some(decision) = decision else {
             println!("would run on GPUs {}", join_cards(&selected));
             dry_run_hint();
             return Ok(Round::Done(Exit::Ok));
-        }
+        };
         if let Some(signal) = signals.take() {
             return Ok(Round::Done(exec::signal_exit(signal)));
         }
+        let job = decision.reserve(&selected)?;
+        drop(decision);
         log::info!("starting on GPUs {}", join_cards(&selected));
         exec::run(
             &self.execute.command,
             self.execute.dir.as_deref(),
             &self.execute.env,
-            &selected,
+            &job,
             signals,
         )
         .map(Round::Done)
+    }
+
+    /// Describes why the present cards can never satisfy the request.
+    fn shortfall(&self, count: usize, candidates: usize, present: &[usize]) -> Option<String> {
+        if candidates == 0 {
+            return Some(format!(
+                "no GPUs match the filter; present: {present:?}; check --include/--exclude"
+            ));
+        }
+        if candidates >= count {
+            return None;
+        }
+        let hint = if self.filter.has_index_filter() {
+            "lower -k or widen --include/--exclude"
+        } else {
+            "lower -k"
+        };
+        Some(format!(
+            "requested {count} GPUs but only {candidates} candidates are available; {hint} \
+             (present: {present:?})"
+        ))
+    }
+
+    /// Selects among the idle candidates that no job has reserved.
+    fn select_free(
+        &self,
+        candidates: &[(usize, UsageInfo)],
+        reserved: &BTreeMap<usize, u32>,
+        links: &Links,
+    ) -> Result<Vec<usize>, Supply> {
+        for (card, job) in reserved {
+            log::debug!("GPU{card}: reserved for gq job {job}");
+        }
+        let mut free = self.filter.idle_cards(candidates);
+        free.retain(|card| !reserved.contains_key(card));
+        self.select
+            .select(candidates, &free, links.topology.as_ref(), &links.profile)
+            .ok_or_else(|| Supply {
+                candidates: candidates.len(),
+                free: free.len(),
+                reserved: candidates
+                    .iter()
+                    .filter(|(card, _)| reserved.contains_key(card))
+                    .count(),
+            })
     }
 
     /// Logs a failed selection and reports whether the round must end.
     fn handle_selection_miss(
         &self,
         count: usize,
-        idle: usize,
-        candidates: usize,
-        topology: Option<&Topology>,
+        supply: Supply,
+        links: &Links,
         wait_log: &mut WaitLog,
     ) -> Option<Exit> {
+        let Supply {
+            candidates,
+            free,
+            reserved,
+        } = supply;
         // `run` only passes `count > 1` topology-aware selection a matrix; a
         // miss with enough idle cards is therefore a target mismatch.
         let topology_miss = matches!(self.select.strategy, Strategy::TopologyAware)
             && count > 1
-            && idle >= count
-            && topology.is_some();
-        let state = if topology_miss {
+            && free >= count
+            && links.topology.is_some();
+        let mut state = if topology_miss {
             format!(
-                "no idle group matches the topology target ({idle} of {candidates} cards idle, \
+                "no idle group matches the topology target ({free} of {candidates} cards idle, \
                  need {count})"
             )
         } else {
-            format!("{idle}/{candidates} candidate GPUs idle; need {count}")
+            format!("{free}/{candidates} candidate GPUs idle; need {count}")
         };
+        if reserved > 0 {
+            let _ = write!(state, "; {reserved} reserved for running gq jobs");
+        }
         if self.execute.dry_run {
             if topology_miss {
                 log::info!(

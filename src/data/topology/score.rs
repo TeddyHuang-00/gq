@@ -1,11 +1,12 @@
 //! Configurable link bandwidth, latency, and score weights.
 
-use std::{env, ffi::OsString, fs, io, path::PathBuf};
+use std::{fs, io};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::LinkType;
+use crate::dirs;
 
 /// One-direction bandwidth for each link class, in GB/s.
 #[derive(Debug, Deserialize)]
@@ -138,7 +139,7 @@ impl LinkProfile {
     /// Loads the profile from the config file, or the built-in priors when no
     /// usable config file exists.
     pub fn load() -> Result<Self> {
-        let Some(home) = config_home(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME")) else {
+        let Some(home) = dirs::xdg("XDG_CONFIG_HOME", ".config") else {
             log::debug!("no usable config directory; using built-in link priors");
             return Ok(Self::default());
         };
@@ -191,36 +192,9 @@ impl LinkProfile {
     }
 }
 
-/// Returns the config directory: an absolute `XDG_CONFIG_HOME`, or `.config`
-/// under an absolute `HOME`.
-fn config_home(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let absolute = |path: OsString| Some(PathBuf::from(path)).filter(|path| path.is_absolute());
-    xdg.and_then(absolute)
-        .or_else(|| home.and_then(absolute).map(|home| home.join(".config")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn config_home_falls_back_to_dot_config_under_home() {
-        let config_home = |xdg: Option<&str>, home: Option<&str>| {
-            config_home(xdg.map(OsString::from), home.map(OsString::from))
-        };
-        assert_eq!(
-            config_home(Some("/xdg"), Some("/home/u")),
-            Some("/xdg".into())
-        );
-        for unusable in [None, Some(""), Some("relative")] {
-            assert_eq!(
-                config_home(unusable, Some("/home/u")),
-                Some("/home/u/.config".into()),
-                "xdg: {unusable:?}"
-            );
-            assert_eq!(config_home(None, unusable), None, "home: {unusable:?}");
-        }
-    }
 
     fn parse_or_panic(text: &str) -> LinkProfile {
         LinkProfile::parse(text).unwrap_or_else(|error| panic!("config should parse: {error:#}"))

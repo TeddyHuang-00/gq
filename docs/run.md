@@ -1,7 +1,6 @@
 # Run lifecycle
 
-`gq run` validates the request, probes the cards, selects a group, and runs one command with the selected card indices in `CUDA_VISIBLE_DEVICES` and `GQ_CARDS`.
-Selection is advisory: probing does not reserve anything.
+`gq run` validates the request, probes the cards, selects and reserves a group, and runs one command with the selected card indices in `CUDA_VISIBLE_DEVICES` and `GQ_CARDS`.
 
 ## Flow
 
@@ -29,7 +28,8 @@ flowchart TD
     O -->|no, later probe| Q["Warn and wait for the next round"]
     Q --> M
     O -->|yes| R["Apply idle memory, utilization, and app predicate"]
-    R --> S["Select cards with the configured strategy"]
+    R --> R1["Drop cards reserved for other jobs"]
+    R1 --> S["Select cards with the configured strategy"]
     S --> T{"Selection found?"}
     T -->|no| U{"Dry-run or no-wait?"}
     U -->|dry-run| V["Print no match and exit 75"]
@@ -37,7 +37,8 @@ flowchart TD
     U -->|neither| Q
     T -->|yes| W{"Dry-run?"}
     W -->|yes| X["Print the decision and exit 0"]
-    W -->|no| Y["Spawn the command with CUDA_VISIBLE_DEVICES and GQ_CARDS"]
+    W -->|no| Y0["Reserve the cards"]
+    Y0 --> Y["Spawn the command with CUDA_VISIBLE_DEVICES and GQ_CARDS"]
     Y --> Z["Wait for the child and forward SIGHUP, SIGINT, and SIGTERM"]
     Z --> AA["Exit with the child status or 128+n"]
 ```
@@ -140,6 +141,23 @@ After the first successful probe, the same candidate shortfall is not treated as
 It does not reduce `-k` automatically.
 If a probe reports no cards at all, `gq` exits 1 because there is nothing to wait for.
 
+## Reservation
+
+A card belongs to one `gq run` from the moment it is selected until the command ends.
+Other runs of the same user skip it, whatever `nvidia-smi` shows.
+That matters most for a job that is still loading: for its first seconds or minutes the card looks idle.
+
+Selecting and reserving is one step, so runs that start at the same time get different cards.
+The reservation depends on nothing but the running processes:
+
+- It ends when the command exits, even if the command leaves background processes behind.
+- It outlives a `gq` that is killed, for as long as the command runs.
+- It never outlives both, so there are no stale reservations to clean up.
+
+Reservations live in `~/.local/state/gq/<hostname>`, with lock files in `/tmp/gq-<uid>`.
+[cli.md](cli.md#environment-variables) lists the variables that move them.
+Programs that were not started through `gq` reserve nothing; `gq` only notices them through the [filters](filters.md).
+
 ## Execution
 
 The command is spawned directly, without a shell.
@@ -148,7 +166,7 @@ It also sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
 CUDA lists the fastest card first by default, while `nvidia-smi` goes by PCI bus, so on a host with mixed cards the same index could otherwise name a different card than the one that was selected.
 Standard input, output, and error are inherited by the child.
 
-While the child runs, `gq` waits in short slices and forwards SIGHUP, SIGINT, and SIGTERM.
+While the child runs, `gq` sleeps and forwards SIGHUP, SIGINT, and SIGTERM.
 If a forwarded signal is accepted, `gq` exits 128 plus that signal number.
 Otherwise it exits with the child's own status, including 128 plus the signal number when the child was killed by a signal.
 

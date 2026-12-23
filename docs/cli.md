@@ -122,6 +122,16 @@ A running child inherits gq's standard input, output, and error.
 | 128+n | Terminated by signal `n` (for example 143 is SIGTERM). `gq` also returns this when it forwarded the signal to the child.                                                                             |
 | other | A child exit code not covered above, 0 through 255.                                                                                                                                                  |
 
+## Environment variables
+
+| Variable         | Default              | Meaning                                                                                                    |
+| ---------------- | -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GQ_STATE_DIR`   | `$XDG_STATE_HOME/gq` | Where `gq` keeps its jobs, in one directory per host. `XDG_STATE_HOME` defaults to `~/.local/state`.       |
+| `GQ_RUNTIME_DIR` | `/tmp`               | Where `gq` keeps its lock files, in `gq-<uid>`. It must be on a local disk and the same for all processes. |
+| `GQ_NVIDIA_SMI`  | `nvidia-smi`         | The probe program.                                                                                         |
+| `RUST_LOG`       | unset                | Overrides the log level unless `--quiet` is set.                                                           |
+| `NO_COLOR`       | unset                | Disables color.                                                                                            |
+
 ## Logging
 
 Logs are written to stderr with timestamps and levels.

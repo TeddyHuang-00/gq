@@ -1,16 +1,14 @@
 # gq
 
 `gq` is a GPU job runner for Linux hosts with `nvidia-smi`.
-It probes the cards, filters and selects a group, sets `CUDA_VISIBLE_DEVICES` and `GQ_CARDS`, and runs one command.
+It probes the cards, filters and selects a group, reserves it, sets `CUDA_VISIBLE_DEVICES` and `GQ_CARDS`, and runs one command.
 
 ![gq demo](https://raw.githubusercontent.com/TeddyHuang-00/gq/refs/heads/main/assets/demo.gif)
 
 ## What it is not
 
 `gq` is not a queue or scheduler.
-It does not reserve cards or coordinate concurrent invocations.
-Two `gq` processes can select the same idle cards.
-Put `pueue` or another scheduler in front when jobs must not overlap.
+A card belongs to one `gq run` at a time, but waiting runs start in no particular order.
 See [Typical workflow](docs/workflow.md) for the supported patterns.
 
 ## Install

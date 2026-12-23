@@ -148,7 +148,8 @@ pub fn config_home(stub: &Path) -> PathBuf {
     )
 }
 
-/// Builds a `gq` invocation wired to this test's stub.
+/// Builds a `gq` invocation wired to this test's stub, with a job queue of its
+/// own.
 pub fn gq(stub: &Path) -> Command {
     let config_home = config_home(stub);
     fs::create_dir_all(&config_home)
@@ -157,6 +158,8 @@ pub fn gq(stub: &Path) -> Command {
     command
         .env("GQ_NVIDIA_SMI", stub)
         .env("XDG_CONFIG_HOME", &config_home)
+        .env("GQ_STATE_DIR", config_home.with_file_name("state"))
+        .env("GQ_RUNTIME_DIR", config_home.with_file_name("locks"))
         .env_remove("RUST_LOG")
         .env_remove("NO_COLOR");
     command

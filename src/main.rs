@@ -2,7 +2,9 @@
 
 mod commands;
 mod data;
+mod dirs;
 mod options;
+mod queue;
 mod units;
 mod writer;
 

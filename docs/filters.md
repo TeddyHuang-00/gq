@@ -134,10 +134,9 @@ GPU5: not idle: apps (any user) 3 > 2
 Indices removed by `--include` or `--exclude` are listed at Debug.
 Ranges that mention absent cards still warn as described above.
 
-## Filters do not reserve cards
+## Filters observe, reservations decide
 
-Filtering and probing only observe the cards.
-They do not lock, claim, or reserve anything.
-Another process can start on a card between the probe and the spawn.
-Two concurrent `gq` invocations can also select the same idle cards.
-Use a scheduler such as `pueue` when jobs must not overlap.
+Filters only see what a card is doing right now.
+A job that is still loading uses no memory yet, so no threshold can tell its card from a free one.
+That is why `gq run` also [reserves](run.md#reservation) the cards it selects, and never selects a card that another of your `gq` jobs holds, even if it passes every filter.
+Programs that were not started through `gq` can still take a card between the probe and the spawn.
