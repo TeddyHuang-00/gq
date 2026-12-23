@@ -2,8 +2,8 @@
 
 use std::{
     fs::File,
-    io,
-    os::unix::process::ExitStatusExt,
+    io::{self, Read},
+    os::unix::{net::UnixStream, process::ExitStatusExt},
     path::Path,
     process::{Child, Command, ExitCode, ExitStatus},
     sync::{
@@ -15,17 +15,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
     process::{Pid, Signal, getpgrp, kill_process},
     termios::tcgetpgrp,
 };
-use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::{
+    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
+    low_level::pipe,
+};
 
 use crate::commands::Exit;
-
-/// How long the wait loop may go without reaping the child.
-const POLL: Duration = Duration::from_millis(50);
-/// Longest single sleep slice, so a signal is noticed promptly.
-const SLICE: Duration = Duration::from_millis(100);
 
 /// Makes CUDA number the cards the way `nvidia-smi` does. By default CUDA puts
 /// the fastest card first, so on a host with mixed cards the same index can
@@ -38,25 +38,39 @@ const ENOEXEC: i32 = 8;
 /// SIGHUP/SIGINT/SIGTERM captured into one flag. Process-global: install once.
 pub struct Signals {
     flag: Arc<AtomicUsize>,
+    /// Becomes readable with every handled signal, so one that lands just
+    /// before a wait still ends it.
+    wakeups: UnixStream,
 }
 
 impl Signals {
-    /// Installs handlers for SIGHUP, SIGINT, and SIGTERM.
+    /// Installs handlers for SIGHUP, SIGINT, SIGTERM, and SIGCHLD. The last one
+    /// only wakes up a waiting `gq`.
     ///
     /// # Errors
     ///
     /// Registration failure from the signal-hook registry.
     pub fn install() -> Result<Self> {
-        let signals = Self {
-            flag: Arc::new(AtomicUsize::new(0)),
-        };
+        let flag = Arc::new(AtomicUsize::new(0));
+        let (wakeups, sender) = UnixStream::pair().context("cannot create a signal pipe")?;
+        wakeups
+            .set_nonblocking(true)
+            .context("cannot set up the signal pipe")?;
+        // Actions run in the order they are registered: set the flag, then
+        // wake up whoever reads it.
         for signal in [SIGHUP, SIGINT, SIGTERM] {
             let value = usize::try_from(signal)
                 .with_context(|| format!("invalid signal number {signal}"))?;
-            signal_hook::flag::register_usize(signal, Arc::clone(&signals.flag), value)
+            signal_hook::flag::register_usize(signal, Arc::clone(&flag), value)
                 .with_context(|| format!("cannot install handler for signal {signal}"))?;
         }
-        Ok(signals)
+        for signal in [SIGHUP, SIGINT, SIGTERM, SIGCHLD] {
+            sender
+                .try_clone()
+                .and_then(|sender| pipe::register(signal, sender))
+                .with_context(|| format!("cannot install handler for signal {signal}"))?;
+        }
+        Ok(Self { flag, wakeups })
     }
 
     /// Takes and clears the pending signal, if any.
@@ -65,7 +79,7 @@ impl Signals {
         i32::try_from(raw).ok().filter(|&signal| signal != 0)
     }
 
-    /// Sleeps up to `duration` in 100 ms slices, returning early on a signal.
+    /// Sleeps for `duration`, returning early on SIGHUP, SIGINT, or SIGTERM.
     pub fn sleep(&self, duration: Duration) -> Option<i32> {
         let deadline = Instant::now() + duration;
         loop {
@@ -76,8 +90,24 @@ impl Signals {
             if left.is_zero() {
                 return None;
             }
-            std::thread::sleep(left.min(SLICE));
+            self.wait(Some(left));
         }
+    }
+
+    /// Waits until any handled signal arrives, for at most `timeout`.
+    fn wait(&self, timeout: Option<Duration>) {
+        let timeout = timeout.and_then(|timeout| Timespec::try_from(timeout).ok());
+        let mut fds = [PollFd::new(&self.wakeups, PollFlags::IN)];
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(err) => {
+                log::debug!("cannot wait for signals: {err}");
+                // Callers wait in a loop, so do not return at once.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let mut bytes = [0; 64];
+        while matches!((&self.wakeups).read(&mut bytes), Ok(1..)) {}
     }
 }
 
@@ -150,11 +180,7 @@ pub fn run(
         if let Some(signal) = signals.take() {
             note_forwarded(&child, signal, &mut forwarded);
         }
-        // ponytail: 50 ms poll; pidfd_open would be event-driven but adds a
-        // dependency, and 20 wakeups/s is negligible next to a GPU job.
-        if let Some(signal) = signals.sleep(POLL) {
-            note_forwarded(&child, signal, &mut forwarded);
-        }
+        signals.wait(None);
     };
 
     forwarded.map_or_else(
@@ -254,10 +280,8 @@ mod tests {
 
     use super::*;
 
-    fn test_signals() -> Signals {
-        Signals {
-            flag: Arc::new(AtomicUsize::new(0)),
-        }
+    fn signals() -> Signals {
+        Signals::install().unwrap_or_else(|error| panic!("{error:#}"))
     }
 
     fn temp_path(name: &str) -> PathBuf {
@@ -303,7 +327,7 @@ mod tests {
     #[test]
     fn propagates_child_exit_code() -> Result<()> {
         let command = ["/bin/sh", "-c", "exit 42"].map(str::to_owned);
-        let exit = run(&command, None, &[], &[], &test_signals())?;
+        let exit = run(&command, None, &[], &[], &signals())?;
         assert_eq!(exit.code(), ExitCode::from(42));
         Ok(())
     }
@@ -311,7 +335,7 @@ mod tests {
     #[test]
     fn maps_missing_program_to_127() -> Result<()> {
         let command = ["gq-definitely-not-a-real-program"].map(str::to_owned);
-        let exit = run(&command, None, &[], &[], &test_signals())?;
+        let exit = run(&command, None, &[], &[], &signals())?;
         assert_eq!(exit.code(), ExitCode::from(127));
         Ok(())
     }
@@ -323,7 +347,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
         let command = [path.to_string_lossy().into_owned()];
-        let exit = run(&command, None, &[], &[], &test_signals());
+        let exit = run(&command, None, &[], &[], &signals());
 
         fs::remove_file(&path)?;
         assert_eq!(exit?.code(), ExitCode::from(126));
@@ -337,7 +361,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
 
         let command = [path.to_string_lossy().into_owned()];
-        let exit = run(&command, None, &[], &[], &test_signals());
+        let exit = run(&command, None, &[], &[], &signals());
 
         fs::remove_file(&path)?;
         assert_eq!(exit?.code(), ExitCode::from(126));
@@ -348,8 +372,21 @@ mod tests {
     fn maps_missing_working_directory_to_1() -> Result<()> {
         let command = ["true"].map(str::to_owned);
         let missing = temp_path("missing-dir");
-        let exit = run(&command, Some(&missing), &[], &[], &test_signals())?;
+        let exit = run(&command, Some(&missing), &[], &[], &signals())?;
         assert_eq!(exit.code(), ExitCode::from(1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_child_does_not_cut_a_sleep_short() -> Result<()> {
+        let signals = signals();
+        let start = Instant::now();
+        // Every probe ends with a SIGCHLD, before and during the sleep.
+        Command::new("true").status()?;
+        let mut late = Command::new("sleep").arg("0.05").spawn()?;
+        assert_eq!(signals.sleep(Duration::from_millis(200)), None);
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        late.wait()?;
         Ok(())
     }
 
