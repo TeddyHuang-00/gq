@@ -2,13 +2,10 @@
 
 mod common;
 
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use common::{TempDir, code, gq, run, text, write_slow_stub, write_stub};
+use common::{TempDir, code, gq, run, shrink_first_card, text, write_slow_stub, write_stub};
 
 #[test]
 fn busy_gpu_with_no_wait_exits_75() -> Result<()> {
@@ -30,12 +27,7 @@ fn busy_gpu_with_no_wait_exits_75() -> Result<()> {
 fn refuses_to_wait_for_more_memory_than_the_cards_have() -> Result<()> {
     let dir = TempDir::new("too-large")?;
     let stub = write_stub(&dir, &[(0, false), (1, false)], &[])?;
-    // Card 0 is a smaller one.
-    let (large, small) = ("49140 MiB, 48536 MiB", "24564 MiB, 23960 MiB");
-    let script = fs::read_to_string(&stub)?;
-    assert!(script.contains(large), "{script}");
-    fs::write(&stub, script.replacen(large, small, 1))?;
-
+    shrink_first_card(&stub)?;
     for (options, expected) in [
         (
             &["--min-vram", "48G"][..],

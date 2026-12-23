@@ -261,26 +261,25 @@ pub fn decide(
 
 /// Whether `ahead` leaves nothing for `behind` for as long as it waits.
 ///
-/// Jobs behind such a job need not look at the cards at all. In a queue of
-/// similar jobs, only the first one runs `nvidia-smi`.
+/// Such a job behind need not look at the cards at all. In a queue of similar
+/// jobs, only the first one runs `nvidia-smi`.
 pub fn blocks(ahead: &Request, behind: &Request) -> bool {
     let (first, second) = (&ahead.select, &behind.select);
-    let blocks = match (first.share, second.share) {
-        // The one ahead takes every card that gets free.
+    let needs_no_more_room = match (first.share, second.share) {
         (None, None) => true,
-        // It may leave a part of a card, but then a job that needs no less
-        // cannot start either.
-        (Some(_), None) => first.count <= second.count,
-        (Some(Vram::Bytes(share)), Some(Vram::Bytes(other))) => {
-            first.count <= second.count && share <= other
-        }
-        (Some(Vram::Percent(share)), Some(Vram::Percent(other))) => {
-            first.count <= second.count && share.0 <= other.0
-        }
+        (Some(Vram::Bytes(share)), Some(Vram::Bytes(other))) => share <= other,
+        (Some(Vram::Percent(share)), Some(Vram::Percent(other))) => share.0 <= other.0,
+        // That depends on the sizes of the cards.
         _ => false,
     };
-    // A topology-aware job only claims cards of its best-connected groups.
-    blocks && !first.needs_topology() && ahead.filter == behind.filter
+    // If a card has failed since, there may be too few of them for the job
+    // ahead, but still enough for one that needs less.
+    let needs_no_more_cards = first.count <= second.count;
+    needs_no_more_room
+        && needs_no_more_cards
+        // Such a job only claims cards of its best-connected groups.
+        && !first.needs_topology()
+        && ahead.filter == behind.filter
 }
 
 #[cfg(test)]
@@ -474,14 +473,16 @@ mod tests {
     fn only_a_similar_job_ahead_blocks() {
         let blocks = |ahead: &str, behind: &str| blocks(&request(ahead), &request(behind));
         assert!(blocks("", ""));
-        assert!(blocks("-k 2 --min-vram 8G", "--min-vram 8192M"));
+        assert!(blocks("", "-k 2"));
+        assert!(!blocks("-k 2", ""), "a card may have failed");
+        assert!(blocks("-k 2 --min-vram 8G", "-k 2 --min-vram 8192M"));
         assert!(blocks("--poll 5 --strategy min-used", "--timeout 9"));
         assert!(!blocks("-i 0", ""));
         assert!(!blocks("", "--min-vram 8G"));
         assert!(!blocks("-k 2 --strategy topology-aware", "-k 2"));
         assert!(blocks("--share 1G", "--share 1024M"));
         assert!(blocks("--share 10%", "-k 2 --share 20%"));
-        assert!(blocks("--share 1G", ""));
+        assert!(!blocks("--share 1G", ""), "it may not fit on all cards");
         assert!(!blocks("", "--share 1G"));
         assert!(!blocks("--share 2G", "--share 1G"));
         assert!(!blocks("-k 2 --share 1G", "--share 1G"));

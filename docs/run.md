@@ -173,8 +173,8 @@ A priority never stops a job that is already running.
 A run with `--after 3,5-7` first waits until these jobs have succeeded.
 It keeps no card from anyone until then, and it exits 1 when one of them ends in any other way.
 
-Behind a waiting run with the same filters nothing can be left over, so such a run does not probe the cards until it is its turn.
-However long the queue of similar runs is, only the first one calls `nvidia-smi`.
+Behind a waiting run with the same filters, nothing can be left for one that needs as much or more.
+So such a run does not probe the cards until it is its turn: however long a queue of similar runs is, only the first one calls `nvidia-smi`.
 
 ## Reservation
 

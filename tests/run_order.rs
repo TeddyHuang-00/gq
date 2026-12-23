@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
-use common::{Holder, TempDir, code, run, send, text, wait_until, write_stub};
+use common::{Holder, TempDir, code, run, send, shrink_first_card, text, wait_until, write_stub};
 use rustix::process::Signal;
 
 /// A poll interval that no test waits for: only a change in the queue can wake
@@ -103,6 +103,52 @@ fn a_job_waiting_for_one_card_does_not_block_the_others() -> Result<()> {
     first.finish()?;
     assert_eq!(pinned.wait_started()?, "0");
     pinned.finish()?;
+    Ok(())
+}
+
+#[test]
+fn a_job_does_not_wait_behind_one_that_needs_a_larger_card() -> Result<()> {
+    let dir = TempDir::new("mixed-cards")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false)], &[])?;
+    shrink_first_card(&stub)?;
+    let on_small = Holder::start(&stub, "small", &["-i", "0"])?;
+    on_small.wait_started()?;
+    let on_large = Holder::start(&stub, "large", &["-i", "1"])?;
+    on_large.wait_started()?;
+    let ahead = Holder::start(&stub, "ahead", &["--share", "30G"])?;
+    ahead.wait_queued()?;
+    let behind = Holder::start(&stub, "behind", &[])?;
+    behind.wait_queued()?;
+
+    on_small.finish()?;
+    assert_eq!(behind.wait_started()?, "0");
+    on_large.finish()?;
+    assert_eq!(ahead.wait_started()?, "1");
+    ahead.finish()?;
+    behind.finish()?;
+    Ok(())
+}
+
+#[test]
+fn a_failed_card_only_holds_up_the_jobs_that_need_it() -> Result<()> {
+    let dir = TempDir::new("failed-card")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false)], &[])?;
+    let first = Holder::start(&stub, "first", &["-i", "0"])?;
+    first.wait_started()?;
+    let wide = Holder::start(&stub, "wide", &["-k", "2"])?;
+    wide.wait_queued()?;
+    let narrow = Holder::start(&stub, "narrow", &[])?;
+    narrow.wait_queued()?;
+
+    write_stub(&dir, &[(0, false)], &[])?;
+    first.finish()?;
+    assert_eq!(narrow.wait_started()?, "0");
+    assert_eq!(wide.cards(), None);
+
+    write_stub(&dir, &[(0, false), (1, false)], &[])?;
+    narrow.finish()?;
+    assert_eq!(wide.wait_started()?, "0,1");
+    wide.finish()?;
     Ok(())
 }
 

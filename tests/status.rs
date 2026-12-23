@@ -17,6 +17,7 @@ fn tells_why_jobs_wait() -> Result<()> {
     holder.wait_started()?;
     add(&stub, &["-k", "3", "--", "true"])?;
     add(&stub, &["--", "true"])?;
+    add(&stub, &["--", "true"])?;
     add(&stub, &["-i", "2", "--", "sleep", "5"])?;
 
     let jobs = status(&stub, &[])?;
@@ -34,25 +35,31 @@ fn tells_why_jobs_wait() -> Result<()> {
                 [],
                 "needs 3 of 3 GPUs, 1 free (1 reserved, 1 in use)"
             ]),
-            json!([3, "waiting", [], "behind job 2"]),
             json!([
-                4,
+                3,
+                "waiting",
+                [],
+                "needs 1 of 3 GPUs, 0 free (1 reserved, 1 kept for jobs ahead, 1 in use)"
+            ]),
+            json!([4, "waiting", [], "behind job 3"]),
+            json!([
+                5,
                 "waiting",
                 [],
                 "needs 1 of 1 GPUs, 0 free (1 kept for jobs ahead)"
             ]),
         ]
     );
-    let csv = text(&run(&stub, &["status", "--format", "csv", "2-3"])?.stdout);
+    let csv = text(&run(&stub, &["status", "--format", "csv", "2,4"])?.stdout);
     let lines = csv.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3, "{csv}");
     assert!(
-        lines[2].starts_with("3,waiting,0,,,,behind job 2,"),
+        lines[2].starts_with("4,waiting,0,,,,behind job 3,"),
         "{csv}"
     );
     assert!(lines[1].contains(",,,-k 3,true,"), "{csv}");
     assert!(lines[2].contains(",,,,true,"), "{csv}");
-    let details = text(&run(&stub, &["status", "4"])?.stdout);
+    let details = text(&run(&stub, &["status", "5"])?.stdout);
     let expected = "\n  Options    -i 2\n  Command    sleep 5\n";
     assert!(details.contains(expected), "{details}");
     holder.finish()?;

@@ -39,7 +39,7 @@ Python holds back output that goes to a file, so `gq` sets `PYTHONUNBUFFERED=1` 
 │ 9   │ running    │ 0,1  │ 2h 10m  │ torchrun --nproc_per_node=2 train.py             │
 │ 10  │ waiting    │      │ 5m 12s  │ torchrun --nproc_per_node=4 train.py             │
 │     │            │      │         │ needs 4 of 4 GPUs, 1 free (2 reserved, 1 in use) │
-│ 11  │ waiting    │      │ 5m 10s  │ python eval.py                                   │
+│ 11  │ waiting    │      │ 5m 10s  │ torchrun --nproc_per_node=4 train.py --wide      │
 │     │            │      │         │ behind job 10                                    │
 └─────┴────────────┴──────┴─────────┴──────────────────────────────────────────────────┘
 ```

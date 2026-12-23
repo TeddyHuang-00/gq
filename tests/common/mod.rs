@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     process::{Pid, Signal, kill_process},
     pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
@@ -104,6 +104,14 @@ pub fn write_app_stub(
     fs::write(&path, script)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     Ok(path)
+}
+
+/// Makes the first card of a stub a smaller one, with 24 GiB instead of 48.
+pub fn shrink_first_card(stub: &Path) -> Result<()> {
+    let (large, small) = ("49140 MiB, 48536 MiB", "24564 MiB, 23960 MiB");
+    let script = fs::read_to_string(stub)?;
+    ensure!(script.contains(large), "unexpected stub: {script}");
+    Ok(fs::write(stub, script.replacen(large, small, 1))?)
 }
 
 /// Writes a stub that reports `cards` but fails `topo -m`.
