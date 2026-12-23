@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for a training script, for the demo.
+epoch=0
+while [ "$epoch" -lt 200 ]; do
+    epoch=$((epoch + 1))
+    echo "epoch $epoch: loss $(awk "BEGIN { printf \"%.3f\", 2.3 / $epoch ^ 0.5 }")"
+    sleep 2
+done

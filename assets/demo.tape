@@ -4,18 +4,18 @@ Set Shell "bash"
 Set FontFamily "Maple Mono NF CN"
 Set FontSize 16
 Set Width 1000
-Set Height 500
+Set Height 640
 Set Padding 20
 Set Theme "Catppuccin Mocha"
 Set Framerate 20
-Set TypingSpeed 40ms
 Set CursorBlink false
 
+# The demo has a queue of its own, and stand-ins for nvidia-smi and python.
 Set TypingSpeed 0ms
 Hide
-Type 'export PATH="$PWD/target/release:$PATH"'
+Type 'export GQ_STATE_DIR="$(mktemp -d)"; export GQ_RUNTIME_DIR="$GQ_STATE_DIR"'
 Enter
-Type 'export GQ_NVIDIA_SMI="$PWD/assets/demo/nvidia-smi"'
+Type 'export PATH="$PWD/assets/demo:$PWD/target/release:$PATH"'
 Enter
 Type "export PS1='$ '"
 Enter
@@ -25,22 +25,36 @@ Show
 Sleep 400ms
 Set TypingSpeed 40ms
 
-Type "gq topo"
+Type "gq"
+Enter
+Sleep 3s
+
+Type "clear"
+Enter
+Type "for seed in 1 2 3 4; do gq add -- python train.py --seed $seed; done"
 Enter
 Sleep 2.5s
 
-Type "gq list"
+Type "gq"
 Enter
-Sleep 2.5s
+Sleep 4.5s
 
-Type "gq run -k 2 --strategy topology-aware --dry-run"
+Type "clear"
+Enter
+Type "gq log 1"
 Enter
 Sleep 2s
 
-Type "gq run -k 2 --strategy min-used --dry-run"
+Type "gq cancel 1"
 Enter
 Sleep 2s
 
-Type "gq run -k 2 -- sh -c 'echo $CUDA_VISIBLE_DEVICES'"
+Type "gq status"
 Enter
-Sleep 2.5s
+Sleep 4s
+
+Set TypingSpeed 0ms
+Hide
+Type 'gq cancel --all --force; rm -r "$GQ_STATE_DIR"'
+Enter
+Sleep 1s
