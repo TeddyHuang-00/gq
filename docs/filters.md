@@ -96,8 +96,8 @@ With `--probe-count` above 1, the apps of the last probe count.
 
 ## Probe aggregation
 
-`--probe-count` tells how many probes in a row a card has to pass, one second apart.
-The default is 1.
+`--probe-count` tells how many probes in a row a card has to pass, and `--probe-interval` how many seconds pass between two of them.
+Both are 1 by default.
 The count starts over when a program [starts or ends](run.md#changes-on-a-card) on the card.
 The probes since then are combined as follows:
 
@@ -105,7 +105,7 @@ The probes since then are combined as follows:
 - Free VRAM is the minimum.
 - Utilization is the mean.
 
-[Probing](run.md#probing) describes what a run does in the meantime.
+[Probing](run.md#probing) describes what a run does in the meantime, and [Choose the timing](workflow.md#choose-the-timing) helps with the numbers.
 
 ## Logging
 

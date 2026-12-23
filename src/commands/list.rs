@@ -170,7 +170,7 @@ fn render_csv(rows: &[Row]) -> Result<String> {
 
 impl List {
     pub fn execute(&self) -> Result<Exit> {
-        let usage = AllUsage::query(self.filter.probe_count)?;
+        let usage = self.filter.watcher().watch(self.filter.probe_count)?;
         let claims = Queue::find()
             .and_then(|queue| Ok(turn::outlook(&queue, &usage)?.claims))
             .unwrap_or_else(|err| {

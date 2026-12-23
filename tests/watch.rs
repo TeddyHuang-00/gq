@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use common::{
     Holder, TempDir, code, gpu_uuid, job, run, send, text, wait_for_exit, wait_until,
@@ -23,6 +25,34 @@ fn a_run_watches_its_card_before_it_starts() -> Result<()> {
         let output = run(&stub, &[&["run", "--probe-count", "2"], options].concat())?;
         assert_eq!(code(&output), 0, "{options:?}: {}", text(&output.stderr));
     }
+    Ok(())
+}
+
+#[test]
+fn the_user_decides_how_long_a_card_is_watched() -> Result<()> {
+    let dir = TempDir::new("watch-timing")?;
+    let stub = write_stub(&dir, &[(0, false)], &[])?;
+    let options = ["run", "--probe-count", "2", "--probe-interval", "2"];
+    let start = Instant::now();
+    let output = run(&stub, &[&options[..], &["--", "true"]].concat())?;
+    let messages = text(&output.stderr);
+    assert!(
+        messages.contains("watching GPU 0 for 2s first"),
+        "{messages}"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    assert_eq!(code(&output), 0);
+
+    let output = run(
+        &stub,
+        &[&options[..], &["--timeout", "2", "--", "true"]].concat(),
+    )?;
+    let messages = text(&output.stderr);
+    assert!(
+        messages.contains("does not fit in `--timeout 2`"),
+        "{messages}"
+    );
+    assert_eq!(code(&output), 75);
     Ok(())
 }
 

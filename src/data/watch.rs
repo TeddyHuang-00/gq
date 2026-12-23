@@ -16,15 +16,13 @@ use super::{
     usage::{Reading, attach_apps, parse_readings},
 };
 
-/// Time between two probes that count.
-pub const INTERVAL: Duration = Duration::from_secs(1);
-
 /// Probes the cards, and sums up what several probes in a row say about each.
 ///
 /// Probes from before a program has started or ended on a card say nothing
 /// about its present state, so they do not count for this card any longer.
-#[derive(Default)]
 pub struct Watcher {
+    /// Time between two probes that count.
+    interval: Duration,
     cards: BTreeMap<usize, Series>,
 }
 
@@ -44,6 +42,22 @@ struct Series {
 }
 
 impl Watcher {
+    pub const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            cards: BTreeMap::new(),
+        }
+    }
+
+    /// Probes the cards `count` times in a row.
+    pub fn watch(&mut self, count: u16) -> Result<AllUsage> {
+        for _ in 1..count {
+            self.probe(None)?;
+            thread::sleep(self.interval);
+        }
+        self.probe(None)
+    }
+
     /// Runs `nvidia-smi` once, and tells what is known about the cards now.
     ///
     /// The programs come last. So they include any that has started since the
@@ -77,7 +91,7 @@ impl Watcher {
     /// How long to wait until another probe counts for all of `cards`.
     pub fn until_next(&self, cards: &[usize]) -> Duration {
         let due = self.due(cards);
-        due.map_or(INTERVAL, |due| {
+        due.map_or(self.interval, |due| {
             due.saturating_duration_since(Instant::now())
         })
     }
@@ -103,7 +117,7 @@ impl Watcher {
             if series.programs != reading.programs {
                 log::debug!("GPU{index}: its programs have changed, so its probes start over");
             }
-            series.add(reading, now);
+            series.add(reading, now, self.interval);
         }
         let summaries = self.cards.iter();
         AllUsage::new(summaries.map(|(&index, series)| (index, series.summary)))
@@ -130,7 +144,7 @@ impl Series {
     }
 
     /// Adds a `reading` that was taken `now`.
-    fn add(&mut self, reading: Reading, now: Instant) {
+    fn add(&mut self, reading: Reading, now: Instant, interval: Duration) {
         let Reading {
             stats, programs, ..
         } = reading;
@@ -143,13 +157,13 @@ impl Series {
             // The new program is still loading, or even too new for its memory
             // to be in this reading.
             self.summary = stats;
-            self.due = Some(now + INTERVAL);
+            self.due = Some(now + interval);
             return;
         }
         let mut probes = self.summary.probes;
         if self.due.is_none_or(|due| now >= due) {
             probes = probes.saturating_add(1);
-            self.due = Some(now + INTERVAL);
+            self.due = Some(now + interval);
         }
         let before = if self.readings > 0 {
             self.summary
@@ -169,15 +183,9 @@ impl Series {
 }
 
 impl AllUsage {
-    /// Probes the cards `count` times in a row.
-    pub fn query(count: u16) -> Result<Self> {
-        let mut watcher = Watcher::default();
-        let mut usage = watcher.probe(None)?;
-        for _ in 1..count {
-            thread::sleep(INTERVAL);
-            usage = watcher.probe(None)?;
-        }
-        Ok(usage)
+    /// Probes the cards once.
+    pub fn query() -> Result<Self> {
+        Watcher::new(Duration::ZERO).probe(None)
     }
 }
 
@@ -194,9 +202,10 @@ mod tests {
     }
 
     impl Watch {
+        /// One second passes between two probes.
         fn new() -> Self {
             Self {
-                watcher: Watcher::default(),
+                watcher: Watcher::new(Duration::from_secs(1)),
                 start: Instant::now(),
             }
         }
@@ -268,6 +277,21 @@ mod tests {
         let seen = watch.probe(1000, &card(0, "GPU-a", 0, 0));
         assert_eq!(seen, [(100.0, 900.0, 15.0, 2)]);
         assert_eq!(watch.due(&[0]), Some(2000));
+    }
+
+    #[test]
+    fn the_interval_tells_which_probes_count() {
+        let mut watch = Watch::new();
+        watch.watcher.interval = Duration::from_secs(20);
+        let card = card(0, "GPU-a", 0, 0);
+        let probes = |watch: &mut Watch, millis| watch.probe(millis, &card)[0].3;
+        assert_eq!(probes(&mut watch, 0), 1);
+        assert_eq!(probes(&mut watch, 19_999), 1);
+        assert_eq!(probes(&mut watch, 20_000), 2);
+        assert_eq!(probes(&mut watch, 21_000), 2);
+        assert_eq!(watch.due(&[0]), Some(40_000));
+        assert_eq!(probes(&mut watch, 70_000), 3);
+        assert_eq!(watch.due(&[0]), Some(90_000));
     }
 
     #[test]

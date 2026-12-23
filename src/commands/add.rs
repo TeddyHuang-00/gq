@@ -50,7 +50,7 @@ impl Add {
             return Ok(exit);
         }
         self.request.warn_contradictions();
-        let usage = AllUsage::query(1).context("cannot check the request against the cards")?;
+        let usage = AllUsage::query().context("cannot check the request against the cards")?;
         if let Some(exit) = shortage(&self.request, &usage) {
             return Ok(exit);
         }

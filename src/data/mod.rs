@@ -12,4 +12,4 @@ mod watch;
 pub use apps::AppCount;
 pub use topology::{LinkProfile, LinkType, Quality, Topology};
 pub use usage::{AllUsage, UsageInfo};
-pub use watch::{INTERVAL, Watcher};
+pub use watch::Watcher;

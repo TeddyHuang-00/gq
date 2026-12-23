@@ -33,7 +33,7 @@ impl Retry {
         }
 
         // Check all of them first: half a chain of jobs helps nobody.
-        let usage = AllUsage::query(1).context("cannot check the requests against the cards")?;
+        let usage = AllUsage::query().context("cannot check the requests against the cards")?;
         let mut ids = jobs.iter().map(|job| (job.id, job.id)).collect();
         for job in &jobs {
             let context = || format!("cannot retry job {}", job.id);

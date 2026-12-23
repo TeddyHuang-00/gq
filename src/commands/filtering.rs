@@ -3,7 +3,7 @@
 use std::{ops::Range, time::Duration};
 
 use crate::{
-    data::{AllUsage, INTERVAL, UsageInfo},
+    data::{AllUsage, UsageInfo, Watcher},
     options::filter::Filter,
     units::quantity::Vram,
 };
@@ -202,9 +202,14 @@ impl Filter {
             && (!self.is_settled(stats) || self.utilization_miss(stats).is_none())
     }
 
-    /// How long it takes to be sure that a card is free.
-    pub fn watch_time(&self) -> Duration {
-        INTERVAL * u32::from(self.probe_count.saturating_sub(1).max(1))
+    /// Watches the cards with the time that is to pass between two probes.
+    pub const fn watcher(&self) -> Watcher {
+        Watcher::new(Duration::from_secs(self.probe_interval))
+    }
+
+    /// How long it takes at least to probe a card as often as that.
+    pub fn probe_time(&self) -> Duration {
+        Duration::from_secs(self.probe_interval) * u32::from(self.probe_count.saturating_sub(1))
     }
 
     /// Returns the first failed idle threshold, if any.
@@ -377,6 +382,7 @@ mod tests {
             max_foreign_apps: 0,
             max_any_apps: None,
             probe_count: 1,
+            probe_interval: 1,
         }
     }
 

@@ -106,6 +106,40 @@ gq wait && python summarize.py
 Do not treat `--min-vram` or `--max-util` as a lock.
 They observe the cards at probe time and reserve nothing; the [reservation](run.md#reservation) does.
 
+## Choose the timing
+
+By default, a job starts as soon as `gq` sees a free card.
+That is right if all programs on the host are yours and run through `gq`.
+Among other programs, a free card can be deceptive: if someone runs one program after another, the card only looks free in between.
+So let `gq` watch a card for a while before a job starts on it:
+
+```sh
+gq run --probe-count 4 --probe-interval 5 -- python train.py
+```
+
+The card has to pass four probes, five seconds apart, so it has to stay free for 15 seconds.
+`gq` counts [from the last change](run.md#changes-on-a-card): when a program starts or ends on the card, all probes before that are forgotten.
+How long to watch is up to you, because only you know the programs on your host:
+
+- **Long enough** to see the next program coming.
+  Compare the 15 seconds with the time that others need between two programs, and with the time that a program takes to load before it fills the memory.
+- **Short enough** not to be in the way.
+  A job waits for so long even if the card has been free all night, because `gq` only watches while a job needs it to.
+  After a program outside `gq` has ended, it can take another `--poll` seconds until `gq` notices.
+
+| Programs outside `gq`                 | Options                               | A card has to stay free for |
+| ------------------------------------- | ------------------------------------- | --------------------------- |
+| none                                  | none                                  | no time at all              |
+| started by hand now and then          | `--probe-count 3 --probe-interval 5`  | 10 seconds                  |
+| started by scripts, one after another | `--probe-count 7 --probe-interval 10` | 1 minute                    |
+
+To watch for a longer time, raise the interval first, because every probe runs `nvidia-smi` twice.
+But keep it shorter than the programs that `gq` should notice: one that starts and ends between two probes leaves no trace.
+On a card that many jobs [share](run.md#sharing-a-card), programs start and end all the time, so do not wait for a long quiet period there.
+
+`gq run --dry-run` and `gq list` take the same options, which is a good way to try them.
+An alias saves the typing: `alias gqa='gq add --probe-count 4 --probe-interval 5'`.
+
 ## Role boundary
 
 ```mermaid

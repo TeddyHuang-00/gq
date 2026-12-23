@@ -108,6 +108,9 @@ gq add -k 2 --strategy topology-aware -- torchrun --nproc_per_node=2 train.py
 # Only cards 2 to 5, with at least 8 GiB free and low utilization
 gq add -i 2-5 --min-vram 8G --max-util 5 -- python train.py
 
+# Only a card that stays free for 15 seconds, on a host with other users
+gq add --probe-count 4 --probe-interval 5 -- python train.py
+
 # 8 GiB on a card that other small jobs can use as well
 gq add --share 8G -- python small.py
 

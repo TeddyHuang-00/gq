@@ -66,9 +66,10 @@ pub struct Filter {
     /// Only pick cards with at most this many compute apps in total.
     #[arg(long, value_name = "COUNT")]
     pub max_any_apps: Option<usize>,
-    /// Only pick cards that pass this many probes in a row, one second apart.
+    /// Only pick cards that pass this many probes in a row.
     ///
     /// The highest memory usage and the mean utilization of these probes count.
+    /// The count starts over when a program starts or ends on the card.
     #[arg(
         long,
         visible_alias = "probe-cnt",
@@ -77,4 +78,15 @@ pub struct Filter {
         value_parser = clap::value_parser!(u16).range(1..)
     )]
     pub probe_count: u16,
+    /// Time between two of these probes.
+    ///
+    /// Also the time that a program gets to load after it has appeared on a
+    /// card.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u64).range(1..=86400)
+    )]
+    pub probe_interval: u64,
 }

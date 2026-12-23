@@ -266,7 +266,7 @@ pub fn take_ended(queue: &Queue, jobs: &mut Vec<u32>) -> Vec<Option<Entry>> {
 fn describe(queue: &Queue, entries: &[Entry]) -> Vec<Row> {
     let mut outlook = Outlook::default();
     if entries.iter().any(|entry| entry.state == State::Waiting) {
-        outlook = AllUsage::query(1)
+        outlook = AllUsage::query()
             .and_then(|usage| turn::outlook(queue, &usage))
             .unwrap_or_else(|err| {
                 log::warn!("cannot tell why jobs wait: {err:#}");
@@ -320,7 +320,7 @@ struct Defaults {
 /// Shows the cards and the jobs, like `gq list` and `gq status` together.
 pub fn overview() -> Result<Exit> {
     let list = Defaults::parse_from(["gq"]).list;
-    let usage = AllUsage::query(list.filter.probe_count);
+    let usage = AllUsage::query();
     let queue = Queue::find()?;
     let outlook = match &usage {
         Ok(usage) => {

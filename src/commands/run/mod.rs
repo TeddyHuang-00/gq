@@ -142,11 +142,11 @@ impl Request {
 
     /// Warns about options that cannot work well together.
     pub(super) fn warn_contradictions(&self) {
-        let sampling = u64::from(self.filter.probe_count - 1);
-        if self.wait.timeout > 0 && sampling >= self.wait.timeout {
+        let time = self.filter.probe_time().as_secs();
+        if self.wait.timeout > 0 && time >= self.wait.timeout {
             log::warn!(
-                "`--probe-count {}` cannot fit in `--timeout {}s`; raise --timeout or lower \
-                 --probe-count",
+                "`--probe-count {}` takes at least {time}s, which does not fit in `--timeout {}`; \
+                 raise --timeout, or lower --probe-count or --probe-interval",
                 self.filter.probe_count,
                 self.wait.timeout
             );

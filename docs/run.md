@@ -55,7 +55,7 @@ The request is checked before the first probe:
 - The command's program name must not be empty.
 - `--dir` must name an existing directory.
 - `--env` must not set `CUDA_VISIBLE_DEVICES`, `GQ_CARDS`, or `GQ_JOB_ID`, which `gq` sets for the child, or a `CUDA_DEVICE_ORDER` other than `PCI_BUS_ID`.
-- `--probe-count` sampling should fit in a non-zero `--timeout`; a count that cannot finish logs a warning before probing.
+- The probes should fit in a non-zero `--timeout`; a `--probe-count` and `--probe-interval` that take too long log a warning before probing.
 
 A validation failure is a usage error and exits 64.
 The directory is checked again by the operating system at spawn time, so a directory that disappears after validation produces exit 1.
@@ -76,7 +76,8 @@ No topology query is made because a single card has no pairs to score.
 
 A run looks at all cards at once.
 By default, it starts as soon as it sees enough free cards.
-With `--probe-count` above 1, it watches them first: it starts once it has probed them that many times in a row, one second apart, and all of these probes together say that they are free.
+With `--probe-count` above 1, it watches them first: it starts once it has probed them that many times in a row, `--probe-interval` seconds apart, and all of these probes together say that they are free.
+[Choose the timing](workflow.md#choose-the-timing) helps with these numbers.
 The probes of a card since the last [change](#changes-on-a-card) are combined:
 
 - Used VRAM is the maximum.
@@ -107,7 +108,7 @@ So with every such change, the count for this card starts over, and the probes b
 
 - If a program has ended, the probe that shows this is the first one of the new count.
   With the default of a single probe, a run that waits for the card can start right away.
-- If a program has started, the next probe is the first one.
+- If a program has started, the first probe is the one after the next `--probe-interval`.
   The new program is most likely still loading, so for now the card looks emptier than it is.
 
 A run also notices programs that have started since its last look at cards in use.

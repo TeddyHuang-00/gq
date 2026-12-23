@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
-    data::{AllUsage, INTERVAL, LinkProfile, Topology, Watcher},
+    data::{AllUsage, LinkProfile, Topology, Watcher},
     options::cli::Request,
     queue::{
         Claims, Decision, Job, Jobs, Links, Queue, Shortage, State, Waiting, blocker, claim, decide,
@@ -85,7 +85,7 @@ impl<'a> Turn<'a> {
             deadline: started
                 .checked_add(timeout)
                 .filter(|_| request.wait.timeout > 0),
-            watcher: Watcher::default(),
+            watcher: request.filter.watcher(),
             links: None,
             after: Vec::new(),
             checked: false,
@@ -168,7 +168,8 @@ impl<'a> Turn<'a> {
             if probed.is_err() {
                 break;
             }
-            if let Wakeup::Stop(signal) = self.signals.sleep(self.within_timeout(INTERVAL)) {
+            let interval = Duration::from_secs(self.request.filter.probe_interval);
+            if let Wakeup::Stop(signal) = self.signals.sleep(self.within_timeout(interval)) {
                 return Ok(exec::signal_exit(signal));
             }
             probed = self.watcher.probe(self.deadline);
@@ -522,7 +523,10 @@ fn no_wait(reason: Option<String>) -> Exit {
 
 /// The reason to wait although `cards` look free.
 fn watching(request: &Request, cards: &[usize]) -> String {
-    let time = duration::render(request.filter.watch_time());
+    let filter = &request.filter;
+    // A single probe is not enough if a program has just started.
+    let interval = Duration::from_secs(filter.probe_interval);
+    let time = duration::render(filter.probe_time().max(interval));
     format!("watching {} for {time} first", name_cards(cards))
 }
 

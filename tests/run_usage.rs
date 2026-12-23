@@ -24,6 +24,8 @@ fn invalid_requests_exit_64_before_probing() -> Result<()> {
         ],
         vec!["run", "--poll", "0", "--", "true"],
         vec!["run", "--poll", "86401", "--", "true"],
+        vec!["run", "--probe-count", "0", "--", "true"],
+        vec!["run", "--probe-interval", "0", "--", "true"],
     ] {
         let output = gq(&missing_stub).args(&args).output()?;
         assert_eq!(code(&output), 64, "args: {args:?}");

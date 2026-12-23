@@ -40,28 +40,29 @@ subcommand. `RUST_LOG` is honored unless `--quiet` is set.
 gq run [OPTIONS] [COMMAND]...
 ```
 
-| Option                         | Default           | Meaning                                                                                                                            |
-| ------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `-i, --include <A,B-C,...>`    | all cards         | Keep only card indices in the listed inclusive ranges. Conflicts with `--exclude`.                                                 |
-| `-x, --exclude <A,B-C,...>`    | none              | Drop card indices in the listed inclusive ranges. Conflicts with `--include`.                                                      |
-| `--max-vram <SIZE_OR_PERCENT>` | 100 MiB used      | Require used VRAM to be at most the threshold. Conflicts with `--min-vram`.                                                        |
-| `--min-vram <SIZE_OR_PERCENT>` | unset             | Require free VRAM to be at least the threshold. Conflicts with `--max-vram`.                                                       |
-| `--max-utilization <PERCENT>`  | unset             | Require utilization to be at most the threshold. Alias: `--max-util`.                                                              |
-| `--max-foreign-apps <COUNT>`   | 0                 | Require at most this many apps owned by other users. Apps with unreadable owners count as foreign.                                 |
-| `--max-any-apps <COUNT>`       | unset             | Require at most this many apps in total, regardless of owner.                                                                      |
-| `--probe-count <COUNT>`        | 1                 | How many probes in a row a card has to pass, one second apart. Alias: `--probe-cnt`.                                               |
-| `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                         |
-| `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                           |
-| `--share <SIZE_OR_PERCENT>`    | whole cards       | Reserve only this much VRAM on each card, so that other jobs with `--share` can [use the rest](run.md#sharing-a-card).             |
-| `--poll <SECONDS>`             | 10                | Longest pause between two looks at cards that are in use.                                                                          |
-| `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                                    |
-| `--after <JOB,...>`            | none              | Start only once these jobs have succeeded. Takes ids and inclusive ranges, such as `3,5-7`.                                        |
-| `--priority <NUMBER>`          | 0                 | Start ahead of all waiting jobs with a lower priority. May be negative.                                                            |
-| `--no-wait`                    | off               | Do not wait for cards that are in use. Conflicts with explicit `--poll` or `--timeout`, and with `--after`. Alias: `--no-waiting`. |
-| `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                                |
-| `-e, --env <KEY=VALUE>`        | none              | Set an environment variable for the child. Repeatable.                                                                             |
-| `--dry-run`                    | off               | Probe and select once, print the decision, and do not run a command. Conflicts with `--after`.                                     |
-| `COMMAND...`                   |                   | Program and arguments. Optional only with `--dry-run`.                                                                             |
+| Option                         | Default           | Meaning                                                                                                                                 |
+| ------------------------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `-i, --include <A,B-C,...>`    | all cards         | Keep only card indices in the listed inclusive ranges. Conflicts with `--exclude`.                                                      |
+| `-x, --exclude <A,B-C,...>`    | none              | Drop card indices in the listed inclusive ranges. Conflicts with `--include`.                                                           |
+| `--max-vram <SIZE_OR_PERCENT>` | 100 MiB used      | Require used VRAM to be at most the threshold. Conflicts with `--min-vram`.                                                             |
+| `--min-vram <SIZE_OR_PERCENT>` | unset             | Require free VRAM to be at least the threshold. Conflicts with `--max-vram`.                                                            |
+| `--max-utilization <PERCENT>`  | unset             | Require utilization to be at most the threshold. Alias: `--max-util`.                                                                   |
+| `--max-foreign-apps <COUNT>`   | 0                 | Require at most this many apps owned by other users. Apps with unreadable owners count as foreign.                                      |
+| `--max-any-apps <COUNT>`       | unset             | Require at most this many apps in total, regardless of owner.                                                                           |
+| `--probe-count <COUNT>`        | 1                 | How many probes in a row a card has to pass. Alias: `--probe-cnt`. See [how to choose the timing](workflow.md#choose-the-timing).       |
+| `--probe-interval <SECONDS>`   | 1                 | Time between two of these probes, and the time that a program gets to load after it has [appeared](run.md#changes-on-a-card) on a card. |
+| `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                              |
+| `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                                |
+| `--share <SIZE_OR_PERCENT>`    | whole cards       | Reserve only this much VRAM on each card, so that other jobs with `--share` can [use the rest](run.md#sharing-a-card).                  |
+| `--poll <SECONDS>`             | 10                | Longest pause between two looks at cards that are in use.                                                                               |
+| `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                                         |
+| `--after <JOB,...>`            | none              | Start only once these jobs have succeeded. Takes ids and inclusive ranges, such as `3,5-7`.                                             |
+| `--priority <NUMBER>`          | 0                 | Start ahead of all waiting jobs with a lower priority. May be negative.                                                                 |
+| `--no-wait`                    | off               | Do not wait for cards that are in use. Conflicts with explicit `--poll` or `--timeout`, and with `--after`. Alias: `--no-waiting`.      |
+| `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                                     |
+| `-e, --env <KEY=VALUE>`        | none              | Set an environment variable for the child. Repeatable.                                                                                  |
+| `--dry-run`                    | off               | Probe and select once, print the decision, and do not run a command. Conflicts with `--after`.                                          |
+| `COMMAND...`                   |                   | Program and arguments. Optional only with `--dry-run`.                                                                                  |
 
 The command is executed directly, without a shell.
 Use `sh -c '...'` when shell syntax is needed.
@@ -192,7 +193,7 @@ gq list [OPTIONS]
 ```
 
 `gq list` probes the cards and prints their current status.
-It accepts the same filter options as `gq run` (`--include`, `--exclude`, `--max-vram`, `--min-vram`, `--max-utilization`, `--max-foreign-apps`, `--max-any-apps`, and `--probe-count`).
+It accepts the same filter options as `gq run` (`--include`, `--exclude`, `--max-vram`, `--min-vram`, `--max-utilization`, `--max-foreign-apps`, `--max-any-apps`, `--probe-count`, and `--probe-interval`).
 A card that belongs to a running job is marked with it, as in `Job 12`.
 A card that several jobs share is marked with all of them, as in `Jobs 12,13`.
 A free card that a waiting job is about to get, or keeps until it has enough of them, is marked as in `For job 13`.
@@ -289,7 +290,7 @@ Data and decisions are written to stdout.
 
 A run that has to wait prints one `gq: ...` line when it is queued and one when it starts; `-q` hides them.
 The same reason to wait again is logged at Debug; Info is reserved for changes in the reason.
-A `--probe-count` whose one-second intervals cannot fit in `--timeout` warns once, naming both options as the fix.
+Probes that take longer than `--timeout` warn once, naming `--timeout`, `--probe-count`, and `--probe-interval` as the fix.
 Unhandled errors print `Error: ...` to stderr unless `--quiet` is set.
 
 ## Completion and man page
