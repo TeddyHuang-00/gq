@@ -65,15 +65,15 @@ fn list_names_the_job_that_holds_a_card() -> Result<()> {
     let job = Holder::start(&stub, "job", &[])?;
     assert_eq!(job.wait_started()?, "0");
     let listed = |format| run(&stub, &["list", "--format", format]);
-
-    let table = text(&listed("pretty")?.stdout);
-    let status = table
-        .lines()
-        .filter(|line| line.contains('%'))
-        .filter_map(|line| line.split('│').nth(5))
-        .map(str::trim)
-        .collect::<Vec<_>>();
-    assert_eq!(status, ["Job 1", "Available", "In use"], "{table}");
+    let statuses = || -> Result<Vec<String>> {
+        let table = text(&listed("pretty")?.stdout);
+        let cells = table
+            .lines()
+            .filter(|line| line.contains('%'))
+            .filter_map(|line| line.split('│').nth(5));
+        Ok(cells.map(|cell| cell.trim().to_owned()).collect())
+    };
+    assert_eq!(statuses()?, ["Job 1", "Available", "In use"]);
 
     assert_eq!(
         text(&listed("csv")?.stdout),
@@ -92,9 +92,14 @@ fn list_names_the_job_that_holds_a_card() -> Result<()> {
         "{json}"
     );
 
+    // An idle card is not free for all while a job ahead collects cards.
+    let wide = Holder::start(&stub, "wide", &["-k", "2", "-i", "0-1"])?;
+    wide.wait_queued()?;
+    assert_eq!(statuses()?, ["Job 1", "For job 2", "In use"]);
+
     job.finish()?;
-    let json = text(&listed("json")?.stdout);
-    assert!(!json.contains("Reserved"), "{json}");
+    wide.finish()?;
+    assert_eq!(statuses()?, ["Available", "Available", "In use"]);
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
     data::{AllUsage, LinkProfile, Topology},
     options::cli::Request,
-    queue::{Job, Links, Queue, Shortage, Waiting, blocker, claim, decide},
+    queue::{Claims, Job, Links, Queue, Shortage, Waiting, blocker, claim, decide},
     writer::duration,
 };
 
@@ -370,8 +370,17 @@ impl<'a> Turn<'a> {
     }
 }
 
-/// Tells why each waiting job waits, as far as the cards in `usage` show it.
-pub fn reasons(queue: &Queue, usage: &AllUsage) -> Result<BTreeMap<u32, String>> {
+/// What the queue means for the cards, and for the jobs that wait.
+#[derive(Default)]
+pub struct Outlook {
+    /// Who speaks for which card.
+    pub claims: Claims,
+    /// Why each waiting job waits.
+    pub reasons: BTreeMap<u32, String>,
+}
+
+/// Plans for the waiting jobs the way they do it themselves.
+pub fn outlook(queue: &Queue, usage: &AllUsage) -> Result<Outlook> {
     let jobs = queue.jobs()?;
     let links = links_for(&jobs.waiting, None).unwrap_or_default();
     let mut claims = jobs.reserved;
@@ -390,7 +399,7 @@ pub fn reasons(queue: &Queue, usage: &AllUsage) -> Result<BTreeMap<u32, String>>
         reasons.insert(job.id, reason);
         claim(&mut claims, job.id, &job.request, usage, &links);
     }
-    Ok(reasons)
+    Ok(Outlook { claims, reasons })
 }
 
 /// Reads the links between the cards if one of `jobs` depends on them, to know

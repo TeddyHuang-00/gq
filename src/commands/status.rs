@@ -22,7 +22,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     Exit, notice,
-    run::{name_cards, turn},
+    run::{
+        name_cards,
+        turn::{self, Outlook},
+    },
 };
 use crate::{
     data::AllUsage,
@@ -188,15 +191,17 @@ impl Status {
         } else {
             queue.select(&self.jobs)?
         };
-        let waits = entries.iter().any(|entry| entry.state == State::Waiting);
-        let usage = if waits {
+        let outlook = if entries.iter().any(|entry| entry.state == State::Waiting) {
             AllUsage::query(1)
-                .inspect_err(|err| log::warn!("cannot tell why jobs wait: {err:#}"))
-                .ok()
+                .and_then(|usage| turn::outlook(&queue, &usage))
+                .unwrap_or_else(|err| {
+                    log::warn!("cannot tell why jobs wait: {err:#}");
+                    Outlook::default()
+                })
         } else {
-            None
+            Outlook::default()
         };
-        let rows = describe(&queue, entries, usage.as_ref())?;
+        let rows = describe(entries, &outlook);
         match self.format {
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
             OutputMode::Csv => {
@@ -226,11 +231,16 @@ struct Defaults {
 pub fn overview() -> Result<Exit> {
     let list = Defaults::parse_from(["gq"]).list;
     let usage = AllUsage::query(list.filter.probe_count);
-    if let Ok(usage) = &usage {
-        list.show(usage)?;
-    }
     let queue = Queue::find()?;
-    let rows = describe(&queue, queue.all()?, usage.as_ref().ok())?;
+    let outlook = match &usage {
+        Ok(usage) => {
+            let outlook = turn::outlook(&queue, usage)?;
+            list.show(usage, &outlook.claims)?;
+            outlook
+        }
+        Err(_) => Outlook::default(),
+    };
+    let rows = describe(queue.all()?, &outlook);
     if rows.is_empty() {
         notice!("there are no jobs; `gq --help` shows what gq can do");
     } else {
@@ -240,15 +250,11 @@ pub fn overview() -> Result<Exit> {
     usage.map(|_| Exit::OK)
 }
 
-fn describe(queue: &Queue, entries: Vec<Entry>, usage: Option<&AllUsage>) -> Result<Vec<Row>> {
-    let reasons = match usage {
-        Some(usage) => turn::reasons(queue, usage)?,
-        None => BTreeMap::new(),
-    };
-    Ok(entries
+fn describe(entries: Vec<Entry>, outlook: &Outlook) -> Vec<Row> {
+    entries
         .into_iter()
-        .map(|entry| Row::new(entry, &reasons))
-        .collect())
+        .map(|entry| Row::new(entry, &outlook.reasons))
+        .collect()
 }
 
 /// Prints the running jobs, and the closest of the others unless `all` is set.

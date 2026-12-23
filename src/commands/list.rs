@@ -12,7 +12,7 @@ use tabled::{
     settings::{Alignment, Color, Style},
 };
 
-use super::Exit;
+use super::{Exit, run::turn};
 use crate::{
     data::AllUsage,
     options::{cli::List, output::OutputMode},
@@ -28,7 +28,7 @@ struct Row {
     memory_free_mib: f64,
     utilization_percent: f64,
     status: &'static str,
-    /// The gq jobs that the card is reserved for.
+    /// The jobs that the card is reserved or kept for.
     jobs: Vec<u32>,
 }
 
@@ -130,7 +130,12 @@ fn utilization_cell(percent: f64) -> String {
 
 fn status_cell(row: &Row, color: bool) -> String {
     if let [job] = row.jobs[..] {
-        format!("Job {job}")
+        let prefix = if row.status == "Kept" {
+            "For job"
+        } else {
+            "Job"
+        };
+        format!("{prefix} {job}")
     } else if color && row.status == "Available" {
         Color::FG_BRIGHT_YELLOW.colorize(row.status)
     } else {
@@ -162,12 +167,19 @@ fn render_csv(rows: &[Row]) -> Result<String> {
 
 impl List {
     pub fn execute(&self) -> Result<Exit> {
-        self.show(&AllUsage::query(self.filter.probe_count)?)?;
+        let usage = AllUsage::query(self.filter.probe_count)?;
+        let claims = Queue::find()
+            .and_then(|queue| Ok(turn::outlook(&queue, &usage)?.claims))
+            .unwrap_or_else(|err| {
+                log::warn!("cannot tell which cards are reserved: {err:#}");
+                Claims::new()
+            });
+        self.show(&usage, &claims)?;
         Ok(Exit::OK)
     }
 
-    /// Prints the cards in `usage`.
-    pub fn show(&self, usage: &AllUsage) -> Result<()> {
+    /// Prints the cards in `usage`, and which jobs have a claim to them.
+    pub fn show(&self, usage: &AllUsage, claims: &Claims) -> Result<()> {
         let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
         if present.is_empty() {
             anyhow::bail!("nvidia-smi reported no cards");
@@ -185,20 +197,15 @@ impl List {
                 "no cards matched the filter; present: {present:?}; check --include/--exclude"
             );
         }
-        let reserved = Queue::find().and_then(|queue| queue.jobs()).map_or_else(
-            |err| {
-                log::warn!("cannot tell which cards are reserved: {err:#}");
-                Claims::new()
-            },
-            |jobs| jobs.reserved,
-        );
         let rows = candidates
             .iter()
             .map(|&(index, stats)| {
                 self.filter.log_idle(index, stats);
-                let jobs = match reserved.get(&index) {
-                    Some(&Claim::Running(job)) => vec![job],
-                    _ => Vec::new(),
+                let (status, jobs) = match claims.get(&index) {
+                    Some(&Claim::Running(job)) => ("Reserved", vec![job]),
+                    Some(&Claim::Waiting(job)) => ("Kept", vec![job]),
+                    None if self.filter.accepts_usage(stats) => ("Available", Vec::new()),
+                    None => ("In use", Vec::new()),
                 };
                 Row {
                     index,
@@ -206,13 +213,7 @@ impl List {
                     memory_used_mib: stats.memory_used_mib,
                     memory_free_mib: stats.memory_free_mib,
                     utilization_percent: stats.utilization_percent,
-                    status: if !jobs.is_empty() {
-                        "Reserved"
-                    } else if self.filter.accepts_usage(stats) {
-                        "Available"
-                    } else {
-                        "In use"
-                    },
+                    status,
                     jobs,
                 }
             })

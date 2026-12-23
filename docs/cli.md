@@ -106,6 +106,7 @@ gq list [OPTIONS]
 `gq list` probes the cards and prints their current status.
 It accepts the same filter options as `gq run` (`--include`, `--exclude`, `--max-vram`, `--min-vram`, `--max-utilization`, `--max-foreign-apps`, `--max-any-apps`, and `--probe-count`).
 A card that belongs to a running job is marked with it, as in `Job 12`.
+A free card that a waiting job is about to get, or keeps until it has enough of them, is marked as in `For job 13`.
 Of the others, a card that passes the idle predicate is marked `Available`, and the rest are marked `In use`.
 
 | Option                  | Default  | Meaning                                    |
@@ -128,7 +129,8 @@ With one GPU it warns that the topology cannot be determined and exits 0.
 ## Output formats
 
 `gq list` output has the columns or fields `index`, `memory_total_mib`, `memory_used_mib`, `memory_free_mib`, `utilization_percent`, `status`, and `jobs`.
-`status` is `Reserved`, `Available`, or `In use`, and `jobs` lists the ids of the jobs that a card is reserved for: an array in JSON, separated by spaces in CSV.
+`status` is `Reserved`, `Kept`, `Available`, or `In use`.
+`jobs` lists the ids of the jobs that a card is reserved or kept for: an array in JSON, separated by spaces in CSV.
 
 - `pretty` prints a table.
 - `json` prints a compact JSON array of objects.
