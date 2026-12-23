@@ -4,9 +4,10 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
+use itertools::Itertools;
 use serde::Serialize;
 use tabled::{
-    Table, Tabled,
+    Table,
     builder::Builder,
     settings::{Alignment, Color, Style},
 };
@@ -15,10 +16,11 @@ use super::Exit;
 use crate::{
     data::AllUsage,
     options::{cli::List, output::OutputMode},
+    queue::{Claim, Claims, Queue},
     writer,
 };
 
-#[derive(Serialize, Tabled)]
+#[derive(Serialize)]
 struct Row {
     index: usize,
     memory_total_mib: f64,
@@ -26,6 +28,34 @@ struct Row {
     memory_free_mib: f64,
     utilization_percent: f64,
     status: &'static str,
+    /// The gq jobs that the card is reserved for.
+    jobs: Vec<u32>,
+}
+
+/// CSV headers, in column order.
+const CSV_HEADERS: [&str; 7] = [
+    "index",
+    "memory_total_mib",
+    "memory_used_mib",
+    "memory_free_mib",
+    "utilization_percent",
+    "status",
+    "jobs",
+];
+
+impl Row {
+    /// The fields of a CSV record, which has no lists.
+    fn csv(&self) -> impl Serialize {
+        (
+            self.index,
+            self.memory_total_mib,
+            self.memory_used_mib,
+            self.memory_free_mib,
+            self.utilization_percent,
+            self.status,
+            self.jobs.iter().join(" "),
+        )
+    }
 }
 
 /// Formats MiB as gigabytes (`GB = MiB / 1024`) with one decimal.
@@ -98,11 +128,13 @@ fn utilization_cell(percent: f64) -> String {
     )
 }
 
-fn status_cell(status: &str, color: bool) -> String {
-    if color && status == "Available" {
-        Color::FG_BRIGHT_YELLOW.colorize(status)
+fn status_cell(row: &Row, color: bool) -> String {
+    if let [job] = row.jobs[..] {
+        format!("Job {job}")
+    } else if color && row.status == "Available" {
+        Color::FG_BRIGHT_YELLOW.colorize(row.status)
     } else {
-        status.to_owned()
+        row.status.to_owned()
     }
 }
 
@@ -114,13 +146,18 @@ fn render_pretty(rows: &[Row], color: bool) -> String {
             gb(row.memory_total_mib),
             vram_bar(row.memory_used_mib, row.memory_free_mib, color),
             utilization_cell(row.utilization_percent),
-            status_cell(row.status, color),
+            status_cell(row, color),
         ]
     }));
     let mut table = Table::from(Builder::from(table_rows));
     table.with(Style::modern());
     table.with(Alignment::center());
     table.to_string()
+}
+
+fn render_csv(rows: &[Row]) -> Result<String> {
+    let records = rows.iter().map(Row::csv).collect::<Vec<_>>();
+    writer::csv::render(CSV_HEADERS, &records)
 }
 
 impl List {
@@ -143,21 +180,35 @@ impl List {
                 "no cards matched the filter; present: {present:?}; check --include/--exclude"
             );
         }
+        let reserved = Queue::find().and_then(|queue| queue.jobs()).map_or_else(
+            |err| {
+                log::warn!("cannot tell which cards are reserved: {err:#}");
+                Claims::new()
+            },
+            |jobs| jobs.reserved,
+        );
         let rows = candidates
             .iter()
             .map(|&(index, stats)| {
                 self.filter.log_idle(index, stats);
+                let jobs = match reserved.get(&index) {
+                    Some(&Claim::Running(job)) => vec![job],
+                    _ => Vec::new(),
+                };
                 Row {
                     index,
                     memory_total_mib: stats.memory_total_mib,
                     memory_used_mib: stats.memory_used_mib,
                     memory_free_mib: stats.memory_free_mib,
                     utilization_percent: stats.utilization_percent,
-                    status: if self.filter.accepts_usage(stats) {
+                    status: if !jobs.is_empty() {
+                        "Reserved"
+                    } else if self.filter.accepts_usage(stats) {
                         "Available"
                     } else {
                         "In use"
                     },
+                    jobs,
                 }
             })
             .collect::<Vec<_>>();
@@ -165,7 +216,7 @@ impl List {
         match self.format {
             OutputMode::Pretty => println!("{}", render_pretty(&rows, color)),
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
-            OutputMode::Csv => print!("{}", writer::csv::render(Row::headers(), &rows)?),
+            OutputMode::Csv => print!("{}", render_csv(&rows)?),
         }
         Ok(Exit::Ok)
     }
@@ -228,6 +279,7 @@ mod tests {
             memory_free_mib: 25_391.0,
             utilization_percent: 15.0,
             status: "Available",
+            jobs: Vec::new(),
         }];
         let table = render_pretty(&rows, false);
         let header = table
@@ -256,6 +308,7 @@ mod tests {
                 memory_free_mib: 25_391.0,
                 utilization_percent: 15.0,
                 status: "Available",
+                jobs: Vec::new(),
             },
             Row {
                 index: 1,
@@ -264,6 +317,7 @@ mod tests {
                 memory_free_mib: 2_607.0,
                 utilization_percent: 100.0,
                 status: "In use",
+                jobs: Vec::new(),
             },
         ];
 
@@ -434,14 +488,15 @@ mod tests {
             memory_used_mib: 25.5,
             memory_free_mib: 74.5,
             utilization_percent: 12.0,
-            status: "In use",
+            status: "Reserved",
+            jobs: vec![7, 12],
         }];
         let json =
             writer::json::render(&rows).unwrap_or_else(|err| panic!("Failed to write json: {err}"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json)
-                .unwrap_or_else(|err| panic!("Failed to load json: {err}"))[0]["status"],
-            "In use"
+                .unwrap_or_else(|err| panic!("Failed to load json: {err}"))[0]["jobs"],
+            serde_json::json!([7, 12])
         );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json)
@@ -449,9 +504,8 @@ mod tests {
             100.0
         );
         assert_eq!(
-            writer::csv::render(Row::headers(), &rows)
-                .unwrap_or_else(|err| panic!("Failed to write csv: {err}")),
-            "index,memory_total_mib,memory_used_mib,memory_free_mib,utilization_percent,status\n2,100.0,25.5,74.5,12.0,In use\n"
+            render_csv(&rows).unwrap_or_else(|err| panic!("Failed to write csv: {err}")),
+            "index,memory_total_mib,memory_used_mib,memory_free_mib,utilization_percent,status,jobs\n2,100.0,25.5,74.5,12.0,Reserved,7 12\n"
         );
     }
 }

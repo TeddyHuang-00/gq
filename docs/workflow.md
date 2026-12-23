@@ -17,7 +17,7 @@ gq list
 Use it to decide which cards belong in the same `-k` group.
 
 `gq list` prints one row per card with total, used, and free memory, plus utilization and a status.
-A card that passes the idle predicate is marked `Available`; the rest are marked `In use`.
+A card that is reserved for a `gq` job shows that job, a card that passes the idle predicate is marked `Available`, and the rest are marked `In use`.
 The predicate is the same one `gq run` uses, so the listing previews what a default run would accept.
 
 Both commands accept `-f json` and `-f csv` for scripts:

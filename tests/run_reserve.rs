@@ -59,6 +59,46 @@ fn dry_run_skips_reserved_cards_and_reserves_none() -> Result<()> {
 }
 
 #[test]
+fn list_names_the_job_that_holds_a_card() -> Result<()> {
+    let dir = TempDir::new("list-reserved")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false), (2, true)], &[])?;
+    let job = Holder::start(&stub, "job", &[])?;
+    assert_eq!(job.wait_started()?, "0");
+    let listed = |format| run(&stub, &["list", "--format", format]);
+
+    let table = text(&listed("pretty")?.stdout);
+    let status = table
+        .lines()
+        .filter(|line| line.contains('%'))
+        .filter_map(|line| line.split('│').nth(5))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    assert_eq!(status, ["Job 1", "Available", "In use"], "{table}");
+
+    assert_eq!(
+        text(&listed("csv")?.stdout),
+        "index,memory_total_mib,memory_used_mib,memory_free_mib,utilization_percent,status,jobs\n\
+         0,49140.0,5.0,48536.0,0.0,Reserved,1\n\
+         1,49140.0,5.0,48536.0,0.0,Available,\n\
+         2,49140.0,1024.0,48116.0,0.0,In use,\n"
+    );
+    let json = text(&listed("json")?.stdout);
+    assert!(
+        json.contains(r#""status":"Reserved","jobs":[1]}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""status":"Available","jobs":[]}"#),
+        "{json}"
+    );
+
+    job.finish()?;
+    let json = text(&listed("json")?.stdout);
+    assert!(!json.contains("Reserved"), "{json}");
+    Ok(())
+}
+
+#[test]
 fn cards_stay_reserved_while_the_command_outlives_a_killed_gq() -> Result<()> {
     let dir = TempDir::new("killed-gq")?;
     let stub = write_stub(&dir, &[(0, false)], &[])?;
