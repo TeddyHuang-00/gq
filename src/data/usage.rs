@@ -11,11 +11,12 @@ use nom::{
     multi::separated_list1,
     sequence::{separated_pair, terminated},
 };
+use serde::{Deserialize, Serialize};
 
 use super::apps::{AppCount, count_apps};
 
 /// What is known about one card.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct UsageInfo {
     pub memory_total_mib: f64,
     pub memory_free_mib: f64,

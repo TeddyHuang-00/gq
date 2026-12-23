@@ -198,6 +198,8 @@ It keeps no card from anyone until then, and it exits 1 when one of them ends in
 
 Behind a waiting run with the same filters, nothing can be left for one that needs as much or more.
 So such a run does not probe the cards until it is its turn: however long a queue of similar runs is, only the first one calls `nvidia-smi`.
+When that one starts or is cancelled, the next one goes on from its probes.
+So with a `--probe-count` above 1, ten similar runs for ten free cards watch them once, and not ten times.
 
 ## Reservation
 

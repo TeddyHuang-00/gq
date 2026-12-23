@@ -125,6 +125,7 @@ How long to watch is up to you, because only you know the programs on your host:
   Compare the 15 seconds with the time that others need between two programs, and with the time that a program takes to load before it fills the memory.
 - **Short enough** not to be in the way.
   A job waits for so long even if the card has been free all night, because `gq` only watches while a job needs it to.
+  Jobs with the same filters do so together, so ten of them for ten free cards take as long as one.
   After a program outside `gq` has ended, it can take another `--poll` seconds until `gq` notices.
 
 | Programs outside `gq`                 | Options                               | A card has to stay free for |

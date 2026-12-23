@@ -24,6 +24,7 @@ rustix = { version = "1.1.6", features = [
     "stdio",
     "system",
     "termios",
+    "time",
 ] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

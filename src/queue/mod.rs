@@ -9,6 +9,7 @@ mod job;
 mod lock;
 mod paths;
 mod plan;
+mod probes;
 mod record;
 
 use std::{

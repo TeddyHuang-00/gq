@@ -225,6 +225,7 @@ impl<'a> Turn<'a> {
                 return Ok(Look::Wait(Some(behind(id))));
             }
         }
+        queue.take_probes(&self.request.filter, &mut self.watcher);
         let probed = self.watcher.probe(self.deadline);
         // A signal beats both the timeout and the probe result: a caller that
         // cancelled must not see a retryable code or a decision.
@@ -269,10 +270,18 @@ impl<'a> Turn<'a> {
                 if let Some(signal) = self.signals.take() {
                     return Ok(Look::GiveUp(exec::signal_exit(signal)));
                 }
+                if self.request.select.share.is_none() {
+                    // Once the job is over, these cards are not the same.
+                    self.watcher.forget(&cards);
+                }
+                locked.leave_probes(&self.request.filter, &self.watcher);
                 locked.start(job, cards)?;
                 Ok(Look::Start)
             }
-            Decision::Watch(cards) => Ok(Look::Watch(cards)),
+            Decision::Watch(cards) => {
+                locked.leave_probes(&self.request.filter, &self.watcher);
+                Ok(Look::Watch(cards))
+            }
             Decision::Wait(shortage) => Ok(Look::Wait(Some(with_advice(shortage)))),
         }
     }

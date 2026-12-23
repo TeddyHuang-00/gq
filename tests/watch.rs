@@ -2,11 +2,14 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use common::{
-    Holder, TempDir, code, gpu_uuid, job, run, send, text, wait_for_exit, wait_until,
+    Holder, TempDir, add, code, gpu_uuid, job, run, send, text, wait_for_exit, wait_until,
     write_app_stub, write_stub,
 };
 use rustix::process::Signal;
@@ -43,6 +46,7 @@ fn the_user_decides_how_long_a_card_is_watched() -> Result<()> {
     assert!(start.elapsed() >= Duration::from_secs(2));
     assert_eq!(code(&output), 0);
 
+    // The first run has used the card, so this one has to watch it again.
     let output = run(
         &stub,
         &[&options[..], &["--timeout", "2", "--", "true"]].concat(),
@@ -155,5 +159,94 @@ fn a_card_with_changing_programs_does_not_settle() -> Result<()> {
     let messages = text(&output.stderr);
     assert!(messages.contains("timed out after 3s"), "{messages}");
     assert_eq!(code(&output), 75);
+    Ok(())
+}
+
+#[test]
+fn a_run_goes_on_from_the_probes_of_a_similar_one() -> Result<()> {
+    let dir = TempDir::new("watch-next")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false), (2, false)], &[])?;
+    let start = |filter: &str| -> Result<String> {
+        let options = ["run", "--probe-count=2", "--probe-interval=2", filter];
+        let output = run(&stub, &[&options[..], &["--", "true"]].concat())?;
+        assert_eq!(code(&output), 0);
+        Ok(text(&output.stderr))
+    };
+    let messages = start("--max-foreign-apps=0")?;
+    assert!(
+        messages.contains("watching GPU 0 for 2s first"),
+        "{messages}"
+    );
+    // The first run has watched all cards, but it has only used one of them.
+    assert_eq!(start("--max-foreign-apps=0")?, "");
+    // For other filters, the probes may mean something else.
+    let messages = start("--max-foreign-apps=1")?;
+    assert!(
+        messages.contains("watching GPU 0 for 2s first"),
+        "{messages}"
+    );
+    Ok(())
+}
+
+/// The first run has watched the card for two of three seconds when it ends.
+#[test]
+fn the_next_run_goes_on_from_the_probes_of_a_cancelled_one() -> Result<()> {
+    let dir = TempDir::new("watch-cancel")?;
+    let stub = write_stub(&dir, &[(0, false)], &[])?;
+    let options = ["--probe-count", "2", "--probe-interval", "3"];
+    let start = Instant::now();
+    let mut first = Holder::start(&stub, "first", &options)?;
+    first.wait_queued()?;
+    let second = Holder::start(&stub, "second", &options)?;
+    second.wait_queued()?;
+    thread::sleep(Duration::from_secs(2).saturating_sub(start.elapsed()));
+    send(&first.child, Signal::INT)?;
+    assert_eq!(wait_for_exit(&mut first.child, 5)?.code(), Some(130));
+    assert_eq!(second.wait_started()?, "0");
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(4500), "{elapsed:?}");
+    second.finish()?;
+    Ok(())
+}
+
+/// Every job has to watch its card for three seconds. Similar ones do so
+/// together, also if there are several kinds of them. The last two share a
+/// card.
+#[test]
+fn similar_jobs_do_not_watch_the_cards_again() -> Result<()> {
+    let dir = TempDir::new("watch-together")?;
+    let cards = [0, 1, 2, 3, 4].map(|card| (card, false));
+    let stub = write_stub(&dir, &cards, &[])?;
+    let mut ids = Vec::new();
+    for options in [
+        "-k1",
+        "--max-any-apps=9",
+        "-k1",
+        "--max-any-apps=9",
+        "--share=9G",
+        "--share=9G",
+    ] {
+        let foreign_apps = if options.starts_with("--share") {
+            "1"
+        } else {
+            "0"
+        };
+        let filter = ["--probe-count", "4", "--max-foreign-apps", foreign_apps];
+        ids.push(add(
+            &stub,
+            &[&filter[..], &[options, "--", "sleep", "60"]].concat(),
+        )?);
+    }
+    let started = |&id: &u32| job(&stub, id).ok()?["started"].as_u64();
+    wait_until(|| ids.iter().all(|id| started(id).is_some()), 20)?;
+    let times = ids.iter().filter_map(started).collect::<Vec<_>>();
+    let (first, last) = (times.iter().min(), times.iter().max());
+    assert!(
+        last.zip(first)
+            .is_some_and(|(last, first)| last - first < 3),
+        "{times:?}"
+    );
+    assert_eq!(job(&stub, ids[4])?["gpus"], job(&stub, ids[5])?["gpus"]);
     Ok(())
 }

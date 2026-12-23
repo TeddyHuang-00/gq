@@ -9,9 +9,10 @@ use nom::{
     multi::separated_list0,
     sequence::{delimited, preceded, separated_pair},
 };
+use serde::{Deserialize, Serialize};
 
 /// Number of compute apps on one card.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppCount {
     /// Apps of every owner.
     pub any: usize,
