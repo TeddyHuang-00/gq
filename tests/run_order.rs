@@ -73,7 +73,7 @@ fn small_jobs_do_not_starve_a_wide_one() -> Result<()> {
     assert_eq!(code(&output), 75);
     assert!(
         text(&output.stderr)
-            .contains("needs 1 of 2 GPUs, 0 free (1 reserved, 1 kept for earlier jobs)"),
+            .contains("needs 1 of 2 GPUs, 0 free (1 reserved, 1 kept for jobs ahead)"),
         "stderr: {}",
         text(&output.stderr)
     );

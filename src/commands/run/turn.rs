@@ -165,11 +165,12 @@ impl<'a> Turn<'a> {
             return Ok(exit);
         }
         let jobs = queue.jobs()?;
-        self.query_links_for(&jobs.waiting);
+        let ahead = jobs.ahead_of_new(self.request);
+        self.query_links_for(ahead);
         let no_links = Links::default();
         let links = self.links.as_ref().unwrap_or(&no_links);
-        let mut claims = jobs.reserved;
-        for job in &jobs.waiting {
+        let mut claims = jobs.reserved.clone();
+        for job in ahead {
             claim(&mut claims, job.id, &job.request, &usage, links);
         }
         let exit = match decide(self.request, &usage, links, &claims) {
@@ -229,7 +230,8 @@ impl<'a> Turn<'a> {
             return Ok(look);
         }
         self.query_links_for(queue.jobs()?.ahead_of(job.id()));
-        let links = self.links.get_or_insert_default();
+        let no_links = Links::default();
+        let links = self.links.as_ref().unwrap_or(&no_links);
 
         // The probe only sees jobs that already use their cards. A job that is
         // still loading shows up in the queue alone, so look there and reserve

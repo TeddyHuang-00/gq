@@ -44,9 +44,10 @@ const SHOWN: usize = 10;
 const HEADERS: [&str; 5] = ["Job", "State", "GPUs", "Time", "Command"];
 
 /// CSV headers, in column order.
-const CSV_HEADERS: [&str; 11] = [
+const CSV_HEADERS: [&str; 12] = [
     "id",
     "state",
+    "priority",
     "gpus",
     "exit_code",
     "note",
@@ -63,6 +64,7 @@ const CSV_HEADERS: [&str; 11] = [
 struct Row {
     id: u32,
     state: State,
+    priority: i32,
     /// The cards that are, or were, reserved for the job.
     gpus: Vec<usize>,
     /// The exit code of the command, or that of gq if the command never ran.
@@ -93,16 +95,19 @@ impl Row {
             _ => None,
         };
         let ended = record.ended.as_ref();
+        let request = record.request();
         Self {
             id: record.id,
             state: *state,
+            priority: request.as_ref().map_or(0, |request| request.wait.priority),
             gpus: record.gpus.clone().unwrap_or_default(),
             exit_code: ended.map(|ending| ending.code),
             note: note.or_else(|| ended?.note.clone()),
             submitted: record.submitted,
             started: record.started,
             ended: ended.map(|ending| ending.at),
-            command: record.command(),
+            // If it is not clear what to run, show everything that is known.
+            command: request.map_or_else(|| record.args.clone(), |request| request.execute.command),
             directory: record.dir.clone(),
             log: log.clone(),
         }
@@ -113,6 +118,7 @@ impl Row {
         (
             self.id,
             self.state,
+            self.priority,
             self.gpus.iter().join(" "),
             self.exit_code,
             &self.note,
@@ -193,6 +199,9 @@ impl Row {
         });
         let mut lines = vec![("State", self.summary() + &ago)];
         lines.extend(self.note.clone().map(|note| ("Note", note)));
+        if self.priority != 0 {
+            lines.push(("Priority", self.priority.to_string()));
+        }
         lines.push(("Command", shell(&self.command)));
         lines.extend(self.directory.clone().map(|dir| ("Directory", dir)));
         let log = self.log.as_ref().map(|log| log.display().to_string());
@@ -330,6 +339,7 @@ fn distant(rows: &[Row]) -> BTreeSet<u32> {
     let waiting = rows
         .iter()
         .filter(|row| row.state == State::Waiting)
+        .sorted_by_key(|row| (Reverse(row.priority), row.id))
         .skip(SHOWN);
     let ended = rows
         .iter()
@@ -367,8 +377,11 @@ fn render_pretty(rows: &[Row], width: Option<usize>, color: bool) -> String {
     for (cells, row) in table[1..].iter_mut().zip(rows) {
         cells[1] = row.state_cell(color);
         cells[4] = fit(&shell(&row.command), room);
-        if let Some(note) = &row.note {
-            let note = fit(note, room);
+        let urgency = (row.state == State::Waiting && row.priority != 0)
+            .then(|| format!("priority {}", row.priority));
+        let notes = urgency.iter().chain(&row.note).join("; ");
+        if !notes.is_empty() {
+            let note = fit(&notes, room);
             cells[4].push('\n');
             cells[4].push_str(&if color {
                 Color::FG_BRIGHT_BLACK.colorize(note)
@@ -419,6 +432,7 @@ mod tests {
         Row {
             id,
             state,
+            priority: 0,
             gpus: Vec::new(),
             exit_code: None,
             note: None,
@@ -498,10 +512,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         rows.push(row(20, State::Running));
-        rows.extend((30..42).map(|id| row(id, State::Waiting)));
+        rows.extend((30..42).map(|id| Row {
+            // The last job goes first.
+            priority: i32::from(id == 41),
+            ..row(id, State::Waiting)
+        }));
         assert_eq!(
             distant(&rows).into_iter().collect::<Vec<_>>(),
-            [10, 11, 12, 13, 14, 40, 41]
+            [10, 11, 12, 13, 14, 39, 40]
         );
     }
 }

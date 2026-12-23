@@ -53,6 +53,7 @@ gq run [OPTIONS] [COMMAND]...
 | `--poll <SECONDS>`             | 10                | Longest interval between probe rounds.                                                                                                           |
 | `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                                                  |
 | `--after <JOB,...>`            | none              | Start only once these jobs have succeeded. Takes ids and inclusive ranges, such as `3,5-7`.                                                      |
+| `--priority <NUMBER>`          | 0                 | Start ahead of all waiting jobs with a lower priority. May be negative.                                                                          |
 | `--no-wait`                    | off               | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`, and with `--after`. Alias: `--no-waiting`. |
 | `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                                              |
 | `-e, --env <KEY=VALUE>`        | none              | Set an environment variable for the child. Repeatable.                                                                                           |
@@ -186,7 +187,7 @@ With one GPU it warns that the topology cannot be determined and exits 0.
 - `json` prints a compact JSON array of objects.
 - `csv` prints a header row followed by one row per card.
 
-`gq status` output has the columns or fields `id`, `state`, `gpus`, `exit_code`, `note`, `submitted`, `started`, `ended`, `command`, `directory`, and `log`.
+`gq status` output has the columns or fields `id`, `state`, `priority`, `gpus`, `exit_code`, `note`, `submitted`, `started`, `ended`, `command`, `directory`, and `log`.
 `note` is the reason why a job waits, or what went wrong.
 Times are in seconds since the epoch.
 `gpus` and `command` are arrays in JSON; in CSV, cards are separated by spaces and the command is quoted for a shell.

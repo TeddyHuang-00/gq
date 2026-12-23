@@ -104,3 +104,47 @@ fn a_failure_is_noticed_in_the_middle_of_the_queue() -> Result<()> {
     assert_eq!(ended(&stub, wide)?["state"], "done");
     Ok(())
 }
+
+#[test]
+fn an_urgent_job_goes_first() -> Result<()> {
+    let dir = TempDir::new("priority")?;
+    let stub = write_stub(&dir, &[(0, false), (1, false)], &[])?;
+    let holder = Holder::start(&stub, "holder", &[])?;
+    holder.wait_started()?;
+    let order = dir.path().join("order");
+    let script = r#"echo "$GQ_JOB_ID" >> "$0""#;
+    let command = ["--", "sh", "-c", script, &order.to_string_lossy()];
+    let wide = ["-k", "2"];
+    for options in [&["--priority", "-5"][..], &[], &["--priority=7"], &[]] {
+        add(&stub, &[&wide, options, &command].concat())?;
+    }
+
+    let waiting = status(&stub, &["2-5"])?;
+    let notes = waiting.iter().map(|job| job["note"].as_str());
+    let shortage = "needs 2 of 2 GPUs, 1 free (1 reserved)";
+    let expected = ["behind job 5", "behind job 4", shortage, "behind job 3"];
+    assert!(notes.eq(expected.map(Some)), "{waiting:?}");
+    assert_eq!(waiting[2]["priority"], 7);
+    let table = text(&run(&stub, &["status"])?.stdout);
+    assert!(table.contains("priority 7; needs 2 of 2 GPUs"), "{table}");
+    assert!(!table.contains("priority 0"), "{table}");
+
+    // The other card is kept for the job at the front, unless a new one is
+    // even more urgent.
+    for (options, expected) in [
+        (&[][..], 75),
+        (&["--priority", "7"], 75),
+        (&["--priority", "8"], 0),
+    ] {
+        for mode in ["--no-wait", "--dry-run"] {
+            let output = run(&stub, &[&["run", mode], options, &["--", "true"]].concat())?;
+            assert_eq!(code(&output), expected, "{mode} {options:?}");
+        }
+    }
+    holder.finish()?;
+    for id in 2..=5 {
+        assert_eq!(ended(&stub, id)?["state"], "done");
+    }
+    assert_eq!(fs::read_to_string(&order)?, "4\n3\n5\n2\n");
+    Ok(())
+}

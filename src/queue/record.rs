@@ -67,12 +67,6 @@ impl Record {
         }
     }
 
-    /// The command to run, or everything that is known if it is not clear.
-    pub fn command(&self) -> Vec<String> {
-        self.request()
-            .map_or_else(|| self.args.clone(), |request| request.execute.command)
-    }
-
     /// What the job asks for, unless another version of gq wrote the record.
     pub fn request(&self) -> Option<Request> {
         let program = std::iter::once("gq");

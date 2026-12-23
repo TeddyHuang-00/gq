@@ -12,6 +12,7 @@ mod plan;
 mod record;
 
 use std::{
+    cmp::Reverse,
     collections::BTreeSet,
     env,
     fs::{self, DirEntry, File},
@@ -39,7 +40,7 @@ const FOREGROUND_HISTORY: usize = 100;
 pub struct Jobs {
     /// Cards reserved for running jobs.
     pub reserved: Claims,
-    /// Jobs that wait for cards, first come first.
+    /// Jobs that wait for cards, in the order in which they take turns.
     pub waiting: Vec<Waiting>,
     /// Jobs that wait for others to succeed, and which of those have not done
     /// so yet.
@@ -54,6 +55,11 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    /// The most urgent job goes first, then the oldest one.
+    const fn turn(&self) -> (Reverse<i32>, u32) {
+        (Reverse(self.request.wait.priority), self.id)
+    }
+
     /// Makes the job look at the queue and the cards again.
     pub fn wake(&self) {
         self.gq.signal(Signal::URG);
@@ -73,6 +79,12 @@ impl Jobs {
     pub fn ahead_of(&self, id: u32) -> &[Waiting] {
         let position = self.waiting.iter().position(|job| job.id == id);
         &self.waiting[..position.unwrap_or(self.waiting.len())]
+    }
+
+    /// The jobs that would wait ahead of a new one for `request`.
+    pub fn ahead_of_new(&self, request: &Request) -> &[Waiting] {
+        let urgent = |job: &Waiting| job.request.wait.priority >= request.wait.priority;
+        &self.waiting[..self.waiting.partition_point(urgent)]
     }
 }
 
@@ -203,7 +215,7 @@ impl Queue {
                 jobs.held.push((job, after));
             }
         }
-        jobs.waiting.sort_unstable_by_key(|job| job.id);
+        jobs.waiting.sort_unstable_by_key(Waiting::turn);
         Ok(jobs)
     }
 

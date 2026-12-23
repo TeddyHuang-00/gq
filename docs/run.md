@@ -157,13 +157,17 @@ If a probe reports no cards at all, `gq` exits 1 because there is nothing to wai
 ## Order
 
 Runs that wait form a queue, first come first served.
-A later run may start first, but only on cards that no run ahead of it can use right now:
+A run may start before others ahead of it, but only on cards that none of them can use right now:
 
 - A run that needs four cards keeps the ones that become idle until it has four. Later small runs cannot starve it.
 - A run that waits for one particular card, as with `-i 0`, keeps no other card from anyone.
 - `--no-wait` and `--dry-run` respect the queue too. They do not take a card that a waiting run is about to get.
 
 Nobody waits for a run that is suspended with Ctrl-Z or killed.
+
+`--priority 1` puts a run ahead of all that wait with a lower priority, which is 0 by default.
+`--priority -1` suits runs that should only fill the gaps.
+A priority never stops a job that is already running, and it does not affect other users.
 
 A run with `--after 3,5-7` first waits until these jobs have succeeded.
 It keeps no card from anyone until then, and it exits 1 when one of them ends in any other way.

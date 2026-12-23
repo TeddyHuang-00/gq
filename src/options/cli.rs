@@ -34,6 +34,17 @@ pub struct Waiting {
         value_delimiter = ','
     )]
     pub after: Vec<Range<usize>>,
+    /// Start ahead of all waiting jobs with a lower priority.
+    ///
+    /// Jobs of the same priority start first come, first served. No job is
+    /// stopped to make room for another one.
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        default_value_t = 0,
+        allow_negative_numbers = true
+    )]
+    pub priority: i32,
 }
 
 /// Controls the execution of commands

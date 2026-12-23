@@ -39,14 +39,14 @@ fn tells_why_jobs_wait() -> Result<()> {
                 4,
                 "waiting",
                 [],
-                "needs 1 of 1 GPUs, 0 free (1 kept for earlier jobs)"
+                "needs 1 of 1 GPUs, 0 free (1 kept for jobs ahead)"
             ]),
         ]
     );
     let csv = text(&run(&stub, &["status", "--format", "csv", "2-3"])?.stdout);
     let lines = csv.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3, "{csv}");
-    assert!(lines[2].starts_with("3,waiting,,,behind job 2,"), "{csv}");
+    assert!(lines[2].starts_with("3,waiting,0,,,behind job 2,"), "{csv}");
     assert!(lines[2].contains(",,,true,"), "{csv}");
     holder.finish()?;
     Ok(())

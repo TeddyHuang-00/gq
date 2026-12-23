@@ -1,9 +1,9 @@
 //! Decides which cards a job gets.
 //!
-//! Jobs take turns in the order of the queue. A later job may start first, but
-//! only on cards that no job ahead of it can use right now. So a job that needs
-//! many cards is not starved by a stream of small ones, and a job that waits
-//! for one particular card does not keep the others idle.
+//! Jobs take turns in the order of the queue. A job may start before others
+//! ahead of it, but only on cards that none of them can use right now. So a job
+//! that needs many cards is not starved by a stream of small ones, and a job
+//! that waits for one particular card does not keep the others idle.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -75,7 +75,7 @@ impl fmt::Display for Shortage {
         let mut separator = " (";
         for (count, what) in [
             (self.reserved, "reserved"),
-            (self.held, "kept for earlier jobs"),
+            (self.held, "kept for jobs ahead"),
             (busy, "in use"),
         ] {
             if count > 0 {
@@ -283,7 +283,7 @@ mod tests {
         };
         assert_eq!(
             text(&["-k 2", "-k 3"], &[0, 1, 2], &[1]),
-            "needs 3 of 4 GPUs, 0 free (1 reserved, 2 kept for earlier jobs, 1 in use)"
+            "needs 3 of 4 GPUs, 0 free (1 reserved, 2 kept for jobs ahead, 1 in use)"
         );
         assert_eq!(
             text(&["-k 2 -i 1-3"], &[1], &[0]),
