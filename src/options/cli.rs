@@ -89,8 +89,7 @@ pub struct Request {
     pub execute: Execute,
 }
 
-/// Queries and waits for available GPUs, then starts the job with selected
-/// cards
+/// Waits for free GPUs, then runs a command on them
 #[derive(Args, Debug)]
 #[allow(
     clippy::struct_field_names,
@@ -244,7 +243,7 @@ fn parse_env(value: &str) -> Result<(String, String), String> {
     Ok((key.to_owned(), value.to_owned()))
 }
 
-/// List GPUs and their status. Alternative to `nvidia-smi`
+/// Shows the GPUs, and which jobs they belong to
 #[derive(Args, Debug)]
 pub struct List {
     /// Output format
@@ -255,7 +254,7 @@ pub struct List {
     pub filter: Filter,
 }
 
-/// Queries all GPUs and build the topology.
+/// Shows how the GPUs are linked to each other
 #[derive(Args, Debug)]
 pub struct Topology {
     /// Output format

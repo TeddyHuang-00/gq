@@ -6,14 +6,15 @@
 
 ```mermaid
 flowchart TD
-    A["Validate request"] --> B["Install signal handlers"]
+    A["Validate request"] --> B["Join the queue, except with dry-run"]
     B --> C{"Topology-aware with k greater than 1?"}
     C -->|yes| D["Query topology once, bounded by timeout"]
     C -->|no| E["Enter wait loop"]
     D --> D1{"Query succeeded?"}
     D1 -->|no| D2["Exit 1, or 75 if the timeout expired"]
     D1 -->|yes| E
-    E --> F{"Timeout expired?"}
+    E --> E1["Wait until the jobs given to --after have succeeded, or exit 1"]
+    E1 --> F{"Timeout expired?"}
     F -->|yes| G["Exit 75"]
     F -->|no| H["Probe all GPUs, bounded by timeout"]
     H --> I{"Probe succeeded?"}
@@ -21,14 +22,14 @@ flowchart TD
     J -->|dry-run| K["Exit 1 with the probe error"]
     J -->|no-wait| L["Warn and exit 75"]
     J -->|neither| M["Warn, sleep until the queue changes or the poll interval ends, retry"]
-    M --> F
-    I -->|yes| N["Apply include and exclude filters"]
+    M --> E1
+    I -->|yes| N["Drop cards that can never satisfy the request"]
     N --> O{"Enough candidates?"}
     O -->|no, first probe| P["Exit 64"]
     O -->|no, later probe| Q["Warn and wait for the next round"]
     Q --> M
     O -->|yes| R["Apply idle memory, utilization, and app predicate"]
-    R --> R1["Drop cards that are reserved, or usable by a job ahead"]
+    R --> R1["Drop cards that are reserved, unless all share them, or usable by a job ahead"]
     R1 --> S["Select cards with the configured strategy"]
     S --> T{"Selection found?"}
     T -->|no| U{"Dry-run or no-wait?"}
@@ -167,7 +168,7 @@ Nobody waits for a run that is suspended with Ctrl-Z or killed.
 
 `--priority 1` puts a run ahead of all that wait with a lower priority, which is 0 by default.
 `--priority -1` suits runs that should only fill the gaps.
-A priority never stops a job that is already running, and it does not affect other users.
+A priority never stops a job that is already running.
 
 A run with `--after 3,5-7` first waits until these jobs have succeeded.
 It keeps no card from anyone until then, and it exits 1 when one of them ends in any other way.
@@ -190,7 +191,9 @@ The reservation depends on nothing but the running processes:
 
 Reservations live in `~/.local/state/gq/<hostname>`, with lock files in `/tmp/gq-<uid>`.
 [cli.md](cli.md#environment-variables) lists the variables that move them.
-Programs that were not started through `gq` reserve nothing; `gq` only notices them through the [filters](filters.md).
+
+`gq` only knows the jobs of its own user.
+Programs that were not started through it, and all those of other users, reserve nothing; `gq` only notices them through the [filters](filters.md), once they use a card.
 
 ## Sharing a card
 

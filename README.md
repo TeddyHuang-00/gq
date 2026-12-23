@@ -1,17 +1,21 @@
 # gq
 
-`gq` is a GPU job runner for Linux hosts with `nvidia-smi`.
-It probes the cards, filters and selects a group, reserves it, sets `CUDA_VISIBLE_DEVICES` and `GQ_CARDS`, and runs one command.
+`gq` is a small job queue for the GPUs of one Linux host, for places without Slurm.
+Put `gq run` or `gq add` in front of a command: `gq` waits until enough cards are free, reserves them, and runs the command with `CUDA_VISIBLE_DEVICES` set.
 
 ![gq demo](https://raw.githubusercontent.com/TeddyHuang-00/gq/refs/heads/main/assets/demo.gif)
 
 ## What it does for you
 
-- **No clashes.** A card belongs to one `gq run` at a time, even while its job is still loading and the card looks idle.
-- **Fair order.** Runs that have to wait start first come, first served, as soon as cards are free.
-- **Background jobs.** `gq add` queues a command and returns. The job starts when it is its turn, even after you log out.
+- **No clashes between your jobs.** A card belongs to one job at a time, even while the job is still loading and the card looks idle.
+  Start ten jobs at once, and each gets cards of its own or waits for them.
+- **Fair order.** Jobs that have to wait start first come, first served, as soon as cards are free.
+  Small jobs fill the gaps without starving a big one.
+- **Background jobs.** `gq add` queues a command and returns.
+  The job starts when it is its turn, even after you log out, and its output goes to a log.
 - **No guessing.** `gq` shows every card and every job, and why a job waits.
-- **Nothing to set up.** There is no daemon and no configuration.
+- **Room for small jobs.** With `--share 8G`, several jobs use one card together.
+- **Nothing to set up.** `gq` is one binary, without a daemon or a configuration, and it does not need root.
 
 See [Typical workflow](docs/workflow.md) for the supported patterns.
 
@@ -71,35 +75,52 @@ A local build writes completion scripts to `target/release/completions` and the 
 
 ## Quick start
 
+Run a command on an idle card, and wait for one if necessary:
+
 ```sh
-# Check topology (intended for multi-GPUs)
-gq topo
-
-# Cards and jobs at a glance
-gq
-
-# One idle card, run a command directly (no shell)
 gq run -- python train.py
+```
 
-# The same in the background; prints the job id
-gq add -- python train.py
+Or queue as many as you like, and log out:
 
-# Two cards for torchrun, preferring the best-connected pair
-gq run -k 2 --strategy topology-aware -- torchrun --nproc_per_node=2 train.py
+```sh
+for seed in 1 2 3 4 5 6; do
+    gq add -- python train.py --seed "$seed"
+done
+```
 
-# Show the selection decision without running anything
-gq run -i 2-5 -k 2 --dry-run
+Look after them:
 
-# Wait up to an hour for two cards with at least 8 GiB free and low utilization
-gq run -k 2 --min-vram 8G --max-util 5 --poll 30 --timeout 3600 -- python train.py
+```sh
+gq              # cards and jobs at a glance
+gq log -f 3     # follow the output of job 3
+gq cancel 4     # take job 4 out of the queue, or stop it
+gq retry 1-6    # queue those again that have failed
+gq wait         # return once all jobs have ended
+```
 
-# Cards running other users' apps are in use by default; allow one foreign app
-gq run --max-foreign-apps 1 -- python train.py
+Say what a job needs:
+
+```sh
+# Two cards with the best link between them
+gq add -k 2 --strategy topology-aware -- torchrun --nproc_per_node=2 train.py
+
+# Only cards 2 to 5, with at least 8 GiB free and low utilization
+gq add -i 2-5 --min-vram 8G --max-util 5 -- python train.py
+
+# 8 GiB on a card that other small jobs can use as well
+gq add --share 8G -- python small.py
+
+# Start once job 7 has succeeded, ahead of all others that wait
+gq add --after 7 --priority 1 -- python evaluate.py
+
+# See what would happen, without running anything
+gq run -k 2 --dry-run
 ```
 
 Commands run directly, without a shell.
 Use `sh -c '...'` for shell syntax.
-`gq run --help` lists every flag.
+`gq run --help` lists every option.
 
 ## Completion and man page
 
