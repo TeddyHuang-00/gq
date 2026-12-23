@@ -2,6 +2,7 @@
 
 mod exec;
 mod selection;
+mod signals;
 
 use std::{
     collections::BTreeMap,
@@ -13,6 +14,7 @@ use std::{
 use anyhow::{Result, bail};
 use itertools::Itertools;
 
+use self::signals::Signals;
 use super::{Exit, TEMPORARY_FAILURE, USAGE_ERROR};
 use crate::{
     data::{AllUsage, LinkProfile, Topology, UsageInfo},
@@ -81,7 +83,7 @@ impl SelectWaitAndExecute {
         } else {
             Queue::open()
         }?;
-        let signals = exec::Signals::install()?;
+        let signals = Signals::install()?;
         // The timeout is a wall-clock budget: start it before the one-time
         // topology query, so every `nvidia-smi` call is bounded by it.
         let start = Instant::now();
@@ -235,7 +237,7 @@ impl SelectWaitAndExecute {
         links: &Links,
         first: bool,
         wait_log: &mut WaitLog,
-        signals: &exec::Signals,
+        signals: &Signals,
     ) -> Result<Round> {
         let count = usize::try_from(self.select.count).unwrap_or(usize::MAX);
         let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
