@@ -17,6 +17,7 @@ That includes a missing program, a missing `--dir`, and a request that no set of
 
 - The environment and the directory of the shell that ran `gq add`.
   `gq` never writes the environment to disk, as it often contains secrets.
+  Only what you pass with `-e` is stored, together with the other options of the job.
 - The files as they are when the job starts, not when it was added.
 - `GQ_JOB_ID`, along with the variables that every [run](run.md#execution) gets.
 - An empty standard input.

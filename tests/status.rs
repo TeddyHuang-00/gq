@@ -50,7 +50,11 @@ fn tells_why_jobs_wait() -> Result<()> {
         lines[2].starts_with("3,waiting,0,,,,behind job 2,"),
         "{csv}"
     );
-    assert!(lines[2].contains(",,,true,"), "{csv}");
+    assert!(lines[1].contains(",,,-k 3,true,"), "{csv}");
+    assert!(lines[2].contains(",,,,true,"), "{csv}");
+    let details = text(&run(&stub, &["status", "4"])?.stdout);
+    let expected = "\n  Options    -i 2\n  Command    sleep 5\n";
+    assert!(details.contains(expected), "{details}");
     holder.finish()?;
     Ok(())
 }
@@ -59,7 +63,8 @@ fn tells_why_jobs_wait() -> Result<()> {
 fn remembers_runs_that_started() -> Result<()> {
     let dir = TempDir::new("status-history")?;
     let stub = write_stub(&dir, &[(0, false)], &[])?;
-    let output = run(&stub, &["run", "--", "sh", "-c", "exit 7"])?;
+    let options = ["-q", "run", "--env", "NAME=a b"];
+    let output = run(&stub, &[&options[..], &["sh", "-c", "exit 7"]].concat())?;
     assert_eq!(code(&output), 7);
     // This one has nothing to run, and that one finds no card.
     run(&stub, &["run", "--dry-run"])?;
@@ -82,7 +87,8 @@ fn remembers_runs_that_started() -> Result<()> {
         details.contains("failed with exit code 7 on GPU 0 after"),
         "{details}"
     );
-    assert!(details.contains("sh -c 'exit 7'"), "{details}");
+    let expected = "\n  Options    --env 'NAME=a b'\n  Command    sh -c 'exit 7'\n";
+    assert!(details.contains(expected), "{details}");
     Ok(())
 }
 

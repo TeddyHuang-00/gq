@@ -88,6 +88,21 @@ impl Record {
             }
         }
     }
+
+    /// The options that say what the job asks for, as the user wrote them.
+    pub fn options(&self, request: &Request) -> Vec<String> {
+        let command = request.execute.command.len();
+        let words = &self.args[..self.args.len().saturating_sub(command)];
+        // Only global flags can come before the name of the gq command.
+        let mut options = words
+            .iter()
+            .skip_while(|word| word.starts_with('-'))
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>();
+        options.pop_if(|word| word == "--");
+        options
+    }
 }
 
 /// Where a job is in its life.

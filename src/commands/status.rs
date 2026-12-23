@@ -44,7 +44,7 @@ const SHOWN: usize = 10;
 const HEADERS: [&str; 5] = ["Job", "State", "GPUs", "Time", "Command"];
 
 /// CSV headers, in column order.
-const CSV_HEADERS: [&str; 13] = [
+const CSV_HEADERS: [&str; 14] = [
     "id",
     "state",
     "priority",
@@ -55,6 +55,7 @@ const CSV_HEADERS: [&str; 13] = [
     "submitted",
     "started",
     "ended",
+    "options",
     "command",
     "directory",
     "log",
@@ -78,6 +79,8 @@ struct Row {
     submitted: u64,
     started: Option<u64>,
     ended: Option<u64>,
+    /// What the job asked for.
+    options: Vec<String>,
     command: Vec<String>,
     directory: Option<String>,
     /// The file with the output of a background job.
@@ -110,6 +113,9 @@ impl Row {
             submitted: record.submitted,
             started: record.started,
             ended: ended.map(|ending| ending.at),
+            options: request
+                .as_ref()
+                .map_or_else(Vec::new, |request| record.options(request)),
             // If it is not clear what to run, show everything that is known.
             command: request.map_or_else(|| record.args.clone(), |request| request.execute.command),
             directory: record.dir.clone(),
@@ -130,6 +136,7 @@ impl Row {
             self.submitted,
             self.started,
             self.ended,
+            shell(&self.options),
             shell(&self.command),
             &self.directory,
             &self.log,
@@ -219,10 +226,10 @@ impl Row {
         });
         let mut lines = vec![("State", self.summary() + &ago)];
         lines.extend(self.note.clone().map(|note| ("Note", note)));
-        if self.priority != 0 {
-            lines.push(("Priority", self.priority.to_string()));
-        }
         lines.extend(self.inside.map(|outer| ("Inside", format!("job {outer}"))));
+        if !self.options.is_empty() {
+            lines.push(("Options", shell(&self.options)));
+        }
         lines.push(("Command", shell(&self.command)));
         lines.extend(self.directory.clone().map(|dir| ("Directory", dir)));
         let log = self.log.as_ref().map(|log| log.display().to_string());
@@ -459,6 +466,7 @@ mod tests {
             submitted: 0,
             started: None,
             ended: None,
+            options: Vec::new(),
             command: vec!["python".to_owned(), "train.py".to_owned()],
             directory: None,
             log: None,
