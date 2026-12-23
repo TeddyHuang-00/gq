@@ -74,7 +74,7 @@ Preview the decision before committing:
 gq run -i 2-5 -k 2 --dry-run
 ```
 
-`--dry-run` makes one probe and one selection attempt.
+`--dry-run` makes one selection attempt.
 It prints `would run on GPUs <indices>` and exits 0 on success, or prints `no GPUs match the current constraints` and exits 75.
 stdout keeps the single result line; selection details go to the stderr log, visible with `-v` (idle rule) and `-vv` (per-card reasons).
 It ignores `--poll` and does not wait.
@@ -144,12 +144,12 @@ Write the program against logical indices starting at 0 and let `gq` map them to
 Two codes matter to a wrapper:
 
 - 64 is a bad or impossible request: an unknown flag, invalid value, impossible filter, or a missing command without `--dry-run`. Do not retry it.
-- 75 is transient: no idle match in a round or under `--dry-run`, an expired timeout, or a probe failure under `--no-wait`. Retry later.
+- 75 is transient: no idle match under `--no-wait` or `--dry-run`, an expired timeout, or a probe failure under `--no-wait`. Retry later.
 
 The full table is in the [CLI reference](cli.md#exit-codes), including child statuses and signal exits.
 
 `--no-wait` is for callers that have something better to do than wait.
-It makes one probe round and exits 75 if no card is free.
+It exits 75 if no card is free.
 It conflicts with explicit `--poll` or `--timeout`.
 
 ```sh

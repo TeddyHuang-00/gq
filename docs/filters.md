@@ -92,22 +92,19 @@ MIG compute apps report instance UUIDs, which do not match the parent GPU UUID, 
 When both are given, both must pass, and both combine with the memory and utilization checks.
 A count equal to the limit passes; only a strictly larger count fails.
 
-With `--probe-count` above 1, the app counts come from one snapshot per probe round and are not averaged.
-The memory and utilization samples say whether the card was busy during the round; the app snapshot says who was using it when the round ended.
+With `--probe-count` above 1, the apps of the last probe count.
 
 ## Probe aggregation
 
-`--probe-count` controls how many samples are taken, one second apart. The default is 1.
-Per card, the samples are combined as follows:
+`--probe-count` tells how many probes in a row a card has to pass, one second apart.
+The default is 1.
+The probes of one card are combined as follows:
 
 - Used VRAM is the maximum.
 - Free VRAM is the minimum.
 - Utilization is the mean.
-- Total VRAM must be unchanged between samples.
 
-The set of card indices must also be identical between samples.
-If the set changes, the probe round is discarded and immediately sampled once more.
-A count above 60 logs a warning because the samples take about one second each.
+[Probing](run.md#probing) describes what a run does in the meantime.
 
 ## Logging
 

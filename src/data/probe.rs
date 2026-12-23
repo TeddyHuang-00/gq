@@ -10,14 +10,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a running probe checks for exit and the deadline.
 const PROBE_POLL: Duration = Duration::from_millis(20);
 
-/// Fails once `deadline` has passed, before starting or waiting for a probe.
-pub(super) fn ensure_before_deadline(deadline: Option<Instant>) -> Result<()> {
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        anyhow::bail!("the probe deadline passed before the probe finished");
-    }
-    Ok(())
-}
-
 /// Runs `nvidia-smi` (or `GQ_NVIDIA_SMI` when set) with the given arguments.
 ///
 /// The child is killed after [`PROBE_TIMEOUT`] or when `deadline` passes,

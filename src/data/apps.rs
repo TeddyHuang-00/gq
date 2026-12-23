@@ -55,7 +55,7 @@ pub(super) fn count_apps(
     uid_of: impl Fn(u32) -> Option<u32>,
 ) -> BTreeMap<usize, AppCount> {
     let mut counts: BTreeMap<usize, AppCount> = BTreeMap::new();
-    // Snapshot-scoped only: pids are reused across rounds and /proc visibility
+    // Snapshot-scoped only: pids are reused across probes and /proc visibility
     // can change, so negative results are cached just for this call.
     let mut owners: HashMap<u32, Option<u32>> = HashMap::new();
     for (uuid, pid) in rows {

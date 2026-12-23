@@ -27,7 +27,7 @@ use rustix::process::Signal;
 
 pub use self::{
     job::{Job, REFRESH},
-    plan::{Claim, Claims, Links, Shortage, claim, decide},
+    plan::{Claim, Claims, Decision, Links, Shortage, claim, decide},
     record::{Record, State, now},
 };
 use crate::{data::AllUsage, options::cli::Request, process::Process};

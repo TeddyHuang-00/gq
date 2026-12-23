@@ -13,15 +13,17 @@ use super::{
 };
 use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
-    data::{AllUsage, LinkProfile, Topology},
+    data::{AllUsage, INTERVAL, LinkProfile, Topology, Watcher},
     options::cli::Request,
-    queue::{Claims, Job, Jobs, Links, Queue, Shortage, State, Waiting, blocker, claim, decide},
+    queue::{
+        Claims, Decision, Job, Jobs, Links, Queue, Shortage, State, Waiting, blocker, claim, decide,
+    },
     writer::duration,
 };
 
-/// The first pause between two looks at the cards. Each later one is twice as
-/// long, up to `--poll`, and a change in the queue starts over: the driver
-/// frees the memory of a job only some time after it ends.
+/// The first pause between two looks at cards that are in use. Each later one
+/// is twice as long, up to `--poll`, and a change in the queue starts over: the
+/// driver frees the memory of a job only some time after it ends.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 
 /// What to do with a job that cannot start at once.
@@ -41,6 +43,8 @@ enum Look {
     Start,
     /// The job will never start.
     GiveUp(Exit),
+    /// These cards look free, but it takes more probes to be sure.
+    Watch(Vec<usize>),
     /// The job cannot start now. Without a reason, the user knows already.
     Wait(Option<String>),
 }
@@ -54,6 +58,7 @@ pub struct Turn<'a> {
     /// The timeout is a wall-clock budget, so it bounds every `nvidia-smi`
     /// call too.
     deadline: Option<Instant>,
+    watcher: Watcher,
     /// Known once this request, or one ahead of it, depends on them.
     links: Option<Links>,
     /// Jobs that have to succeed first, as far as they have not done so yet.
@@ -64,6 +69,8 @@ pub struct Turn<'a> {
     blocker: Option<u32>,
     /// The last reported reason for waiting.
     reason: Option<String>,
+    /// Whether the user knows that the job is queued.
+    announced: bool,
 }
 
 impl<'a> Turn<'a> {
@@ -78,11 +85,13 @@ impl<'a> Turn<'a> {
             deadline: started
                 .checked_add(timeout)
                 .filter(|_| request.wait.timeout > 0),
+            watcher: Watcher::default(),
             links: None,
             after: Vec::new(),
             checked: false,
             blocker: None,
             reason: None,
+            announced: false,
         }
     }
 
@@ -93,42 +102,38 @@ impl<'a> Turn<'a> {
             return Ok(Some(exit));
         }
         self.after = job.after().to_vec();
-        let mut announced = false;
         let mut pause = FIRST_PAUSE;
+        let mut probes = 1;
         loop {
-            let reason = match self.look(job)? {
+            let (reason, sleep) = match self.look(job)? {
                 Look::Start => break,
                 Look::GiveUp(exit) => return Ok(Some(exit)),
-                Look::Wait(reason) => reason,
-            };
-            if self.otherwise == Otherwise::GiveUp {
-                return Ok(Some(reason.map_or_else(
-                    || Exit::code(TEMPORARY_FAILURE),
-                    |reason| {
-                        Exit::because(
-                            TEMPORARY_FAILURE,
-                            format!(
-                                "no matching GPUs available after one attempt: {reason}; \
-                                 --no-wait is set"
-                            ),
-                        )
-                    },
-                )));
-            }
-            if let Some(reason) = reason {
-                if !self.is_news(&reason) {
-                    log::debug!("still waiting: {reason}");
-                } else if announced || self.otherwise == Otherwise::Wait {
-                    log::info!("waiting: {reason}");
-                } else {
-                    let place = job.inside().map(|outer| format!(" inside job {outer}"));
-                    let place = place.unwrap_or_default();
-                    notice!("job {} is queued{place}: {reason}", job.id());
-                    announced = true;
+                Look::Watch(cards) => {
+                    if self.otherwise == Otherwise::GiveUp
+                        && probes >= self.request.filter.probe_count
+                    {
+                        let reason = format!("{} changed in the meantime", name_cards(&cards));
+                        return Ok(Some(no_wait(Some(reason))));
+                    }
+                    pause = FIRST_PAUSE;
+                    let reason = watching(self.request, &cards);
+                    (Some(reason), self.watcher.until_next(&cards))
                 }
+                Look::Wait(reason) if self.otherwise == Otherwise::GiveUp => {
+                    return Ok(Some(no_wait(reason)));
+                }
+                Look::Wait(reason) => {
+                    self.watcher.restart();
+                    let sleep = pause.min(Duration::from_secs(self.request.wait.poll));
+                    pause = pause.saturating_mul(2);
+                    (reason, sleep)
+                }
+            };
+            if let Some(reason) = reason {
+                self.announce(job, &reason);
             }
             job.refresh();
-            let sleep = self.next_sleep(pause);
+            let sleep = self.within_timeout(sleep);
             log::debug!(
                 "next look in {:.1}s{}",
                 sleep.as_secs_f64(),
@@ -137,14 +142,14 @@ impl<'a> Turn<'a> {
             match self.signals.sleep(sleep) {
                 Wakeup::Stop(signal) => return Ok(Some(exec::signal_exit(signal))),
                 Wakeup::Queue => pause = FIRST_PAUSE,
-                Wakeup::Elapsed => pause = pause.saturating_mul(2),
+                Wakeup::Elapsed => probes = probes.saturating_add(1),
             }
             if let Some(exit) = self.interrupted() {
                 return Ok(Some(exit));
             }
         }
         let cards = name_cards(job.gpus());
-        if announced {
+        if self.announced {
             let waited = duration::render(self.started.elapsed());
             notice!("job {} starts on {cards} after {waited}", job.id());
         } else {
@@ -158,7 +163,16 @@ impl<'a> Turn<'a> {
         if let Some(exit) = self.query_links()? {
             return Ok(exit);
         }
-        let probed = AllUsage::query_with_deadline(self.request.filter.probe_count, self.deadline);
+        let mut probed = self.watcher.probe(self.deadline);
+        for _ in 1..self.request.filter.probe_count {
+            if probed.is_err() {
+                break;
+            }
+            if let Wakeup::Stop(signal) = self.signals.sleep(self.within_timeout(INTERVAL)) {
+                return Ok(exec::signal_exit(signal));
+            }
+            probed = self.watcher.probe(self.deadline);
+        }
         if let Some(exit) = self.interrupted() {
             return Ok(exit);
         }
@@ -175,17 +189,19 @@ impl<'a> Turn<'a> {
         for job in ahead {
             claim(&mut claims, job.id, &job.request, &usage, links);
         }
-        let exit = match decide(self.request, &usage, links, &claims) {
-            Ok(cards) => {
+        let reason = match decide(self.request, &usage, links, &claims) {
+            Decision::Start(cards) => {
                 println!("would run on GPUs {}", join_cards(&cards));
-                Exit::OK
+                None
             }
-            Err(shortage) => {
-                log::info!("{}", with_advice(shortage));
-                println!("no GPUs match the current constraints");
-                Exit::code(TEMPORARY_FAILURE)
-            }
+            Decision::Watch(cards) => Some(watching(self.request, &cards)),
+            Decision::Wait(shortage) => Some(with_advice(shortage)),
         };
+        let exit = reason.map_or(Exit::OK, |reason| {
+            log::info!("{reason}");
+            println!("no GPUs match the current constraints");
+            Exit::code(TEMPORARY_FAILURE)
+        });
         if !log::log_enabled!(log::Level::Info) {
             eprintln!("(add -v for more details)");
         }
@@ -208,7 +224,7 @@ impl<'a> Turn<'a> {
                 return Ok(Look::Wait(Some(behind(id))));
             }
         }
-        let probed = AllUsage::query_with_deadline(self.request.filter.probe_count, self.deadline);
+        let probed = self.watcher.probe(self.deadline);
         // A signal beats both the timeout and the probe result: a caller that
         // cancelled must not see a retryable code or a decision.
         if let Some(exit) = self.interrupted() {
@@ -248,14 +264,15 @@ impl<'a> Turn<'a> {
             claim(&mut claims, ahead.id, &ahead.request, &usage, links);
         }
         match decide(self.request, &usage, links, &claims) {
-            Ok(cards) => {
+            Decision::Start(cards) => {
                 if let Some(signal) = self.signals.take() {
                     return Ok(Look::GiveUp(exec::signal_exit(signal)));
                 }
                 locked.start(job, cards)?;
                 Ok(Look::Start)
             }
-            Err(shortage) => Ok(Look::Wait(Some(with_advice(shortage)))),
+            Decision::Watch(cards) => Ok(Look::Watch(cards)),
+            Decision::Wait(shortage) => Ok(Look::Wait(Some(with_advice(shortage)))),
         }
     }
 
@@ -393,11 +410,24 @@ impl<'a> Turn<'a> {
         news
     }
 
-    /// Caps `pause` by the poll interval and the remaining timeout.
-    fn next_sleep(&self, pause: Duration) -> Duration {
-        let pause = pause.min(Duration::from_secs(self.request.wait.poll));
-        self.deadline.map_or(pause, |deadline| {
-            pause.min(deadline.saturating_duration_since(Instant::now()))
+    /// Tells the user once that the job has to wait, and logs new reasons.
+    fn announce(&mut self, job: &Job, reason: &str) {
+        if !self.is_news(reason) {
+            log::debug!("still waiting: {reason}");
+        } else if self.announced || self.otherwise != Otherwise::Announce {
+            log::info!("waiting: {reason}");
+        } else {
+            let place = job.inside().map(|outer| format!(" inside job {outer}"));
+            let place = place.unwrap_or_default();
+            notice!("job {} is queued{place}: {reason}", job.id());
+            self.announced = true;
+        }
+    }
+
+    /// Caps `sleep` by the remaining timeout.
+    fn within_timeout(&self, sleep: Duration) -> Duration {
+        self.deadline.map_or(sleep, |deadline| {
+            sleep.min(deadline.saturating_duration_since(Instant::now()))
         })
     }
 
@@ -437,13 +467,15 @@ pub fn outlook(queue: &Queue, usage: &AllUsage) -> Result<Outlook> {
             .map(|(job, others)| (job.id, after(others)));
         outlook.reasons.extend(held);
         for (position, job) in jobs.waiting.iter().enumerate() {
-            let plan = || match decide(&job.request, &usage, &links, &claims) {
-                Ok(_) => {
-                    // The job looks at the cards only now and then.
-                    job.wake();
-                    "about to start".to_owned()
-                }
-                Err(shortage) => with_advice(shortage),
+            let plan = || {
+                let reason = match decide(&job.request, &usage, &links, &claims) {
+                    Decision::Start(_) => "about to start".to_owned(),
+                    Decision::Watch(cards) => watching(&job.request, &cards),
+                    Decision::Wait(shortage) => return with_advice(shortage),
+                };
+                // The job looks at the cards only now and then.
+                job.wake();
+                reason
             };
             let ahead = &jobs.waiting[..position];
             let reason = blocker(ahead, &job.request).map_or_else(plan, behind);
@@ -473,6 +505,25 @@ fn links_for<'a>(
         topology: topology.ok(),
         profile: LinkProfile::load().unwrap_or_default(),
     })
+}
+
+/// The exit of a job that must not wait, but would have to.
+fn no_wait(reason: Option<String>) -> Exit {
+    reason.map_or_else(
+        || Exit::code(TEMPORARY_FAILURE),
+        |reason| {
+            Exit::because(
+                TEMPORARY_FAILURE,
+                format!("no matching GPUs available after one attempt: {reason}; --no-wait is set"),
+            )
+        },
+    )
+}
+
+/// The reason to wait although `cards` look free.
+fn watching(request: &Request, cards: &[usize]) -> String {
+    let time = duration::render(request.filter.watch_time());
+    format!("watching {} for {time} first", name_cards(cards))
 }
 
 /// The reason to wait for the job `id`, which leaves nothing for this one.

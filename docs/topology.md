@@ -159,7 +159,7 @@ A mismatch is not a fallback: it waits for a later probe, exits 75 under `--no-w
 The wait message at Info and the `--no-wait` warning name the topology target rather than an idle shortage, and suggest `--strategy first` or waiting for a compatible group.
 `--dry-run` keeps its stdout line `no GPUs match the current constraints` for scripts and explains the target mismatch on stderr.
 
-The target is recomputed on every probe round from the candidates that remain.
+The target is recomputed on every probe from the candidates that remain.
 The topology matrix itself is queried once at startup.
 If a candidate index is outside the matrix, `gq` treats the topology and usage outputs as inconsistent and exits 1.
 
@@ -178,7 +178,7 @@ The target is `(3.000, 3.000)`.
 
 - If cards 0 and 1 are idle, `gq` selects them.
 - If either card 0 or card 1 is busy, no idle combination matches the target. This remains true even when cards 2 and 3 are both idle, because their `SYS` pair scores lower than the target. `gq` waits for 0 and 1 instead of falling back.
-- With `--no-wait`, that round exits 75. With `--dry-run`, it prints that no GPUs match the current constraints and exits 75.
+- With `--no-wait`, `gq` exits 75. With `--dry-run`, it prints that no GPUs match the current constraints and exits 75.
 
 If a candidate disappears entirely, for example because card 0 stops being reported, the target is recomputed over the remaining candidates.
 A run that previously required the 0-1 pair can then accept the best remaining pair.

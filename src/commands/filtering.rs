@@ -1,9 +1,9 @@
 //! Filtering predicates, thresholds, and logs for cards.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use crate::{
-    data::{AllUsage, UsageInfo},
+    data::{AllUsage, INTERVAL, UsageInfo},
     options::filter::Filter,
     units::quantity::Vram,
 };
@@ -180,6 +180,26 @@ impl Filter {
     /// Bounds are inclusive.
     pub fn accepts_usage(&self, stats: UsageInfo) -> bool {
         self.usage_miss(stats).is_none()
+    }
+
+    /// Whether `stats` sums up as many probes as it takes to rely on them.
+    pub const fn is_settled(&self, stats: UsageInfo) -> bool {
+        stats.probes >= self.probe_count
+    }
+
+    /// Whether the card is free, or may turn out to be after more probes.
+    ///
+    /// The highest memory usage never drops again, but the mean utilization
+    /// does.
+    pub fn may_accept_usage(&self, stats: UsageInfo) -> bool {
+        self.memory_miss(stats).is_none()
+            && self.app_miss(stats).is_none()
+            && (!self.is_settled(stats) || self.utilization_miss(stats).is_none())
+    }
+
+    /// How long it takes to be sure that a card is free.
+    pub fn watch_time(&self) -> Duration {
+        INTERVAL * u32::from(self.probe_count.saturating_sub(1).max(1))
     }
 
     /// Returns the first failed idle threshold, if any.
@@ -362,6 +382,7 @@ mod tests {
             memory_used_mib: used_mib,
             utilization_percent,
             apps: AppCount::default(),
+            probes: 1,
         }
     }
 

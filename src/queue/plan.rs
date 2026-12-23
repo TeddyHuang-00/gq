@@ -9,7 +9,10 @@
 //! shared card may never be free again. So a job that has to wait keeps them
 //! from joining the cards that it still lacks.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use crate::{
     data::{AllUsage, LinkProfile, Topology, UsageInfo},
@@ -84,24 +87,23 @@ struct Choice<'a> {
     /// The cards that the job may use at some time. Memory counts as used if
     /// it is reserved, too.
     candidates: Vec<(usize, UsageInfo)>,
-    /// Those that it can use now, the preferred ones first.
-    free: Vec<usize>,
+    /// Those with room for it, the preferred ones first. Memory that others
+    /// have reserved does not count as used here.
+    open: Vec<(usize, UsageInfo)>,
 }
 
 impl<'a> Choice<'a> {
     fn new(request: &'a Request, usage: &AllUsage, claims: &Claims) -> Self {
         let mut candidates = request.candidates(usage);
         // To fill up shared cards leaves others to jobs that need all of one.
-        let (mut shared, mut free) = (Vec::new(), Vec::new());
+        let (mut shared, mut unclaimed) = (Vec::new(), Vec::new());
         for (card, stats) in &mut candidates {
             let total = stats.memory_total_mib;
             let part = |stake: &Stake| stake.share.map_or(total, |share| share.mib(total));
             let stakes = claims.on(*card);
             let claimed = stakes.iter().map(part).sum::<f64>();
             if stakes.is_empty() {
-                if request.filter.accepts_usage(*stats) {
-                    free.push(*card);
-                }
+                unclaimed.push((*card, *stats));
             } else if let Some(share) = request.select.share
                 && claims.is_shared(*card)
                 && claimed + share.mib(total) <= total + ROUNDING
@@ -113,31 +115,58 @@ impl<'a> Choice<'a> {
                     memory_used_mib: (stats.memory_used_mib - expected).max(0.0),
                     ..*stats
                 };
-                if request.filter.accepts_usage(unexpected) {
-                    shared.push(*card);
-                }
+                shared.push((*card, unexpected));
             }
             stats.memory_used_mib = stats.memory_used_mib.max(claimed);
         }
-        shared.append(&mut free);
+        shared.append(&mut unclaimed);
         Self {
             request,
             candidates,
-            free: shared,
+            open: shared,
         }
     }
 
-    /// The cards to start on, if there are enough of them.
-    fn select(&self, links: &Links) -> Option<Vec<usize>> {
+    /// The cards that the job could use if it had to start now.
+    fn free(&self) -> Vec<usize> {
+        let free = |(_, stats): &&(usize, UsageInfo)| self.request.filter.accepts_usage(*stats);
+        self.open
+            .iter()
+            .filter(free)
+            .map(|(card, _)| *card)
+            .collect()
+    }
+
+    /// The cards to start on, or those to watch until it is sure that the job
+    /// can start on them.
+    fn decide(&self, links: &Links) -> Option<Decision> {
+        let filter = &self.request.filter;
+        let probes = |stats: UsageInfo| stats.probes.min(filter.probe_count);
+        let cards = self.open.iter().copied();
+        let cards = cards.filter(|(_, stats)| filter.may_accept_usage(*stats));
+        // Those that were watched for the longest time are sure first.
+        let counts = cards.clone().map(|(_, stats)| probes(stats));
+        counts
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .rev()
+            .find_map(|count| {
+                let cards = cards.clone().filter(|(_, stats)| probes(*stats) >= count);
+                let cards = self.select(&cards.map(|(card, _)| card).collect::<Vec<_>>(), links)?;
+                Some(if count < filter.probe_count {
+                    Decision::Watch(cards)
+                } else {
+                    Decision::Start(cards)
+                })
+            })
+    }
+
+    /// The cards to start on, if there are enough of them among `free`.
+    fn select(&self, free: &[usize], links: &Links) -> Option<Vec<usize>> {
         let topology = links.topology(&self.candidates);
-        let Self {
-            request,
-            candidates,
-            free,
-        } = self;
-        request
+        self.request
             .select
-            .select(candidates, free, topology, &links.profile)
+            .select(&self.candidates, free, topology, &links.profile)
     }
 
     /// Those of `cards` that could be among the cards to start on.
@@ -147,6 +176,17 @@ impl<'a> Choice<'a> {
             .select
             .usable(&self.candidates, cards, topology, &links.profile)
     }
+}
+
+/// What a job should do.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Decision {
+    /// Start on these cards.
+    Start(Vec<usize>),
+    /// Probe these cards again. It takes more probes to be sure of them.
+    Watch(Vec<usize>),
+    /// Wait until something has changed.
+    Wait(Shortage),
 }
 
 /// Why a job cannot start now.
@@ -205,11 +245,12 @@ pub fn claim(claims: &mut Claims, id: u32, request: &Request, usage: &AllUsage, 
         // It cannot start before a missing card is back.
         return;
     }
-    let cards = choice.select(links).unwrap_or_else(|| {
-        let mut cards = choice.usable(&choice.free, links);
+    let free = choice.free();
+    let cards = choice.select(&free, links).unwrap_or_else(|| {
+        let mut cards = choice.usable(&free, links);
         let shared = choice.candidates.iter().map(|(card, _)| *card);
         let shared = shared
-            .filter(|card| claims.is_shared(*card) && !choice.free.contains(card))
+            .filter(|card| claims.is_shared(*card) && !free.contains(card))
             .collect::<Vec<_>>();
         let missing = count.saturating_sub(cards.len());
         cards.extend(choice.usable(&shared, links).into_iter().take(missing));
@@ -222,17 +263,13 @@ pub fn claim(claims: &mut Claims, id: u32, request: &Request, usage: &AllUsage, 
 
 /// Selects cards that are idle and that nobody else claims, or that have room
 /// for one more job that shares them.
-pub fn decide(
-    request: &Request,
-    usage: &AllUsage,
-    links: &Links,
-    claims: &Claims,
-) -> Result<Vec<usize>, Shortage> {
+pub fn decide(request: &Request, usage: &AllUsage, links: &Links, claims: &Claims) -> Decision {
     let choice = Choice::new(request, usage, claims);
+    let free = choice.free();
     let mut shortage = Shortage {
         needed: request.select.count(),
         candidates: choice.candidates.len(),
-        free: choice.free.len(),
+        free: free.len(),
         ..Shortage::default()
     };
     for (card, stats) in &choice.candidates {
@@ -249,14 +286,14 @@ pub fn decide(
             }
         }
         let is_waiting = |stake: &Stake| matches!(stake.claim, Claim::Waiting(_));
-        if stakes.is_empty() || choice.free.contains(card) {
+        if stakes.is_empty() || free.contains(card) {
         } else if stakes.iter().all(is_waiting) {
             shortage.held += 1;
         } else {
             shortage.reserved += 1;
         }
     }
-    choice.select(links).ok_or(shortage)
+    choice.decide(links).unwrap_or(Decision::Wait(shortage))
 }
 
 /// Whether `ahead` leaves nothing for `behind` for as long as it waits.
@@ -333,7 +370,11 @@ mod tests {
         for (id, job) in (1..).zip(ahead) {
             claim(&mut claims, id, &request(job), &usage, links);
         }
-        decide(&request(last), &usage, links, &claims)
+        match decide(&request(last), &usage, links, &claims) {
+            Decision::Start(cards) => Ok(cards),
+            Decision::Watch(cards) => panic!("{last:?} would watch {cards:?}"),
+            Decision::Wait(shortage) => Err(shortage),
+        }
     }
 
     fn plan(jobs: &[&str], idle: &[usize]) -> Option<Vec<usize>> {
@@ -467,6 +508,62 @@ mod tests {
         assert_eq!(candidates("--share 47G"), 4);
         assert_eq!(candidates("--share 49G"), 0);
         assert_eq!(candidates("--share 100% -i 1-2"), 2);
+    }
+
+    #[test]
+    fn a_job_watches_its_cards_before_it_starts() {
+        let idle = AllUsage::sample_for_tests(4, &[0, 1, 2, 3]);
+        let next = |options: &str, probes: [u16; 4], utilization: f64| {
+            let mut usage = idle.clone();
+            usage.retain(|card, stats| {
+                stats.probes = probes[card];
+                stats.utilization_percent = utilization;
+                true
+            });
+            decide(
+                &request(options),
+                &usage,
+                &Links::default(),
+                &Claims::default(),
+            )
+        };
+        assert_eq!(next("", [1; 4], 0.0), Decision::Start(vec![0]));
+        let three = "--probe-count 3";
+        assert_eq!(next(three, [1; 4], 0.0), Decision::Watch(vec![0]));
+        // It takes the cards that are sure first.
+        assert_eq!(next(three, [1, 2, 1, 0], 0.0), Decision::Watch(vec![1]));
+        assert_eq!(next(three, [2, 2, 4, 3], 0.0), Decision::Start(vec![2]));
+        let two_of = "-k 2 --probe-count 3";
+        assert_eq!(next(two_of, [2, 1, 3, 1], 0.0), Decision::Watch(vec![0, 2]));
+
+        // The mean may still drop, but only until there are enough probes.
+        let quiet = "-k 4 --probe-count 3 --max-utilization 50";
+        assert_eq!(next(quiet, [2; 4], 90.0), Decision::Watch(vec![0, 1, 2, 3]));
+        assert!(matches!(next(quiet, [3; 4], 90.0), Decision::Wait(_)));
+        assert_eq!(next(quiet, [3; 4], 50.0), Decision::Start(vec![0, 1, 2, 3]));
+        // Memory that was in use once decides at once.
+        let next = |idle: &[usize]| {
+            let usage = usage(idle);
+            decide(
+                &request(three),
+                &usage,
+                &Links::default(),
+                &Claims::default(),
+            )
+        };
+        assert_eq!(next(&[1]), Decision::Watch(vec![1]));
+        assert!(matches!(next(&[]), Decision::Wait(_)));
+    }
+
+    #[test]
+    fn nobody_overtakes_a_job_that_still_watches_its_cards() {
+        let usage = usage(&[0, 1]);
+        let mut claims = Claims::default();
+        let links = Links::default();
+        claim(&mut claims, 1, &request("--probe-count 9"), &usage, &links);
+        let next = |options: &str| decide(&request(options), &usage, &links, &claims);
+        assert_eq!(next(""), Decision::Start(vec![1]));
+        assert!(matches!(next("-i 0"), Decision::Wait(_)));
     }
 
     #[test]

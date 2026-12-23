@@ -13,7 +13,7 @@ use crate::units::range;
 /// Controls how to obtain the cards
 #[derive(Args, Debug)]
 pub struct Waiting {
-    /// Longest interval between queries of GPU availability.
+    /// Longest pause between two looks at GPUs that are in use.
     #[arg(
         long,
         value_name = "SECONDS",
@@ -99,8 +99,8 @@ pub struct Run {
     #[command(flatten)]
     pub request: Request,
 
-    /// Make one round of probes; exit with code 75 if no matching idle GPUs
-    /// are found or the probe fails.
+    /// Do not wait for GPUs that are in use; exit with code 75 if there are
+    /// too few others or a probe fails.
     #[arg(
         long,
         visible_alias = "no-waiting",

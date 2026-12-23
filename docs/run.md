@@ -16,7 +16,7 @@ flowchart TD
     E --> E1["Wait until the jobs given to --after have succeeded, or exit 1"]
     E1 --> F{"Timeout expired?"}
     F -->|yes| G["Exit 75"]
-    F -->|no| H["Probe all GPUs, bounded by timeout"]
+    F -->|no| H["Probe all GPUs once, bounded by timeout"]
     H --> I{"Probe succeeded?"}
     I -->|no| J{"Dry-run or no-wait?"}
     J -->|dry-run| K["Exit 1 with the probe error"]
@@ -26,7 +26,7 @@ flowchart TD
     I -->|yes| N["Drop cards that can never satisfy the request"]
     N --> O{"Enough candidates?"}
     O -->|no, first probe| P["Exit 64"]
-    O -->|no, later probe| Q["Warn and wait for the next round"]
+    O -->|no, later probe| Q["Warn"]
     Q --> M
     O -->|yes| R["Apply idle memory, utilization, and app predicate"]
     R --> R1["Drop cards that are reserved, unless all share them, or usable by a job ahead"]
@@ -36,7 +36,10 @@ flowchart TD
     U -->|dry-run| V["Print no match and exit 75"]
     U -->|no-wait| V2["Warn and exit 75"]
     U -->|neither| Q
-    T -->|yes| W{"Dry-run?"}
+    T -->|yes| T1{"Probed often enough?"}
+    T1 -->|no| T2["Sleep until it is time for the next probe"]
+    T2 --> E1
+    T1 -->|yes| W{"Dry-run?"}
     W -->|yes| X["Print the decision and exit 0"]
     W -->|no| Y0["Reserve the cards"]
     Y0 --> Y["Spawn the command with CUDA_VISIBLE_DEVICES and GQ_CARDS"]
@@ -71,48 +74,50 @@ No topology query is made because a single card has no pairs to score.
 
 ## Probing
 
-Each probe round samples every GPU `--probe-count` times, one second apart.
-A single `nvidia-smi` call is killed after 10 seconds or when the timeout expires.
-`GQ_NVIDIA_SMI` overrides the probe program, which defaults to `nvidia-smi`.
+A run looks at all cards at once.
+By default, it starts as soon as it sees enough free cards.
+With `--probe-count` above 1, it watches them first: it starts once it has probed them that many times in a row, one second apart, and all of these probes together say that they are free.
+They are combined per card:
 
-Samples are aggregated per card:
+- Used VRAM is the maximum.
+- Free VRAM is the minimum.
+- Utilization is the mean.
+- The compute apps are those of the last probe.
 
-- Used VRAM is the maximum across samples.
-- Free VRAM is the minimum across samples.
-- Utilization is the mean across samples.
-- Total VRAM must be identical across samples.
+A card that was too full in one probe, or that has too many apps, is in use at once: no further probe could change that.
+The mean utilization can still drop, so it only counts in the end.
 
-The card set must also be identical across samples.
-If it changes, the whole round is discarded and sampled once more immediately.
-That immediate retry is a bound against an unstable driver state, not an extra wait attempt.
-If the retry also produces an inconsistent set, the error is handled like any other probe failure.
-Probe counts above 60 warn once because they take roughly one second per extra sample and are rarely useful.
-A probe count whose one-second intervals cannot fit in the timeout also warns before the first probe.
+Every card is watched on its own.
+One that disappears, or that is replaced by another one, starts from scratch when it is back, and has no effect on the others.
+While a run watches its cards, it keeps its place in the [queue](#order), so no run behind it takes them.
+A signal ends the wait at once, however many probes are left.
 
-Each round also makes one `nvidia-smi --query-compute-apps=gpu_uuid,pid` call after the usage samples.
-That call is a single snapshot, not one sample per probe, so app counts are not averaged across the round.
-Apps are attributed to cards by the GPU UUID reported with the usage samples.
+Each probe takes two `nvidia-smi` calls: `--query-gpu` for memory and utilization, then `--query-compute-apps=gpu_uuid,pid`.
+Apps are attributed to cards by the GPU UUID.
 Empty app output is normal on an idle host.
 A failing or malformed app query is handled like any other probe failure.
+
+A single `nvidia-smi` call is killed after 10 seconds or when the timeout expires.
+`GQ_NVIDIA_SMI` overrides the probe program, which defaults to `nvidia-smi`.
 
 ## Wait loop
 
 The timeout is a wall-clock budget that starts before the optional topology query.
-It bounds the topology query, every `nvidia-smi` call, and the sleep between probe rounds.
-The sleep starts at one second and doubles up to the poll interval, capped by the remaining budget.
+It bounds the topology query, every `nvidia-smi` call, and the sleep between probes.
+While too few cards are free, the sleep starts at one second and doubles up to the poll interval, capped by the remaining budget.
 It ends early on a signal, and when another `gq` job starts or ends, which also resets it to one second.
-So a freed card is taken within moments, whatever the poll interval is.
+So a freed card is noticed within moments, whatever the poll interval is.
 The timeout does not limit how long the selected command runs once it has started.
 
-| Flag                | Default | Behavior                                                                                              |
-| ------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `--poll SECONDS`    | 10      | Longest interval between probe rounds.                                                                |
-| `--timeout SECONDS` | 0       | Exit 75 after this many seconds of waiting. Zero waits forever.                                       |
-| `--no-wait`         | off     | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`. |
-| `--dry-run`         | off     | Make one selection attempt, print the decision, and exit without running a command.                   |
+| Flag                | Default | Behavior                                                                                |
+| ------------------- | ------- | --------------------------------------------------------------------------------------- |
+| `--poll SECONDS`    | 10      | Longest pause between two looks at cards that are in use.                               |
+| `--timeout SECONDS` | 0       | Exit 75 after this many seconds of waiting. Zero waits forever.                         |
+| `--no-wait`         | off     | Do not wait for cards that are in use. Conflicts with explicit `--poll` or `--timeout`. |
+| `--dry-run`         | off     | Make one selection attempt, print the decision, and exit without running a command.     |
 
 `--no-wait` still reports an impossible request as 64, because candidate validation happens before idleness is considered.
-If the one round succeeds but no idle group is available, or the probe itself fails, it exits 75.
+It exits 75 as soon as it finds too few cards free, or when a probe fails.
 
 A run that has to wait says so once, and again when it starts:
 
@@ -122,21 +127,22 @@ gq: job 12 starts on GPUs 0,1 after 5m 12s
 ```
 
 "Reserved" cards belong to running `gq` jobs, "kept" cards to jobs ahead in the queue, and cards "in use" fail the filters.
-`--quiet` hides both lines.
+A run that has found its cards, but still [watches](#probing) them, says `watching GPUs 0,1 for 4s first`.
+`--quiet` hides these lines.
 A run that starts at once prints nothing.
 
-When the reason for waiting changes, it logs at Info; repeated rounds with the same reason log at Debug, and a candidate shortfall after the first successful probe logs at Warn.
-A probe failure is a separate event and warns on every round, so a flaky probe stays visible.
-Each Debug round also reports the next probe delay and the remaining timeout budget with one decimal, so a long wait is traceable without repeating the same Info line every poll.
+When the reason for waiting changes, it logs at Info; the same reason again logs at Debug, and a candidate shortfall after the first successful probe logs at Warn.
+A probe failure is a separate event and warns every time, so a flaky probe stays visible.
+After every probe, Debug also reports the time until the next one and the remaining timeout budget with one decimal, so a long wait is traceable without repeating the same Info line every poll.
 Info requires `-v` and Debug requires `-vv`; the default Warn level only shows warnings and errors.
 
 When `--strategy topology-aware` misses because the best-connected group is busy, the reason names the topology target mismatch and suggests `--strategy first`.
 `--dry-run` keeps its stdout line `no GPUs match the current constraints` and explains the reason on stderr with `-v`.
 
 `--dry-run` is a single-shot mode.
-It makes one probe and selection attempt, ignores `--poll`, and does not retry between rounds.
-`--timeout` still bounds the probe and can produce 75.
-On a successful probe it prints either `would run on GPUs 2,3` and exits 0, or `no GPUs match the current constraints` and exits 75.
+It probes the cards `--probe-count` times, makes one selection attempt, and ignores `--poll`.
+`--timeout` still bounds the probes and can produce 75.
+If they succeed, it prints either `would run on GPUs 2,3` and exits 0, or `no GPUs match the current constraints` and exits 75.
 stdout keeps the single result line; selection details go to the stderr log, visible with `-v` (idle rule) and `-vv` (per-card reasons).
 A probe or topology failure exits 1, and an expired timeout exits 75.
 
@@ -151,7 +157,7 @@ If no card matches the filter, or fewer than `-k` cards match, `gq` exits 64 as 
 A failed probe does not count as the first successful probe, so this decision can happen on a later attempt.
 
 After the first successful probe, the same candidate shortfall is not treated as a usage error.
-`gq` logs a warning and waits for the next round, because the set of present cards can change between probes.
+`gq` logs a warning and waits, because the set of present cards can change between probes.
 It does not reduce `-k` automatically.
 If a probe reports no cards at all, `gq` exits 1 because there is nothing to wait for.
 

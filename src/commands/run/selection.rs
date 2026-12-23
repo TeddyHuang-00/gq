@@ -249,6 +249,7 @@ mod tests {
                         memory_used_mib: used,
                         utilization_percent: 0.0,
                         apps: AppCount::default(),
+                        probes: 1,
                     },
                 )
             })

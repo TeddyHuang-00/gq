@@ -66,9 +66,9 @@ pub struct Filter {
     /// Only pick cards with at most this many compute apps in total.
     #[arg(long, value_name = "COUNT")]
     pub max_any_apps: Option<usize>,
-    /// Number of probes taken when measuring availability.
+    /// Only pick cards that pass this many probes in a row, one second apart.
     ///
-    /// Probes will be taken with 1 second interval.
+    /// The highest memory usage and the mean utilization of these probes count.
     #[arg(
         long,
         visible_alias = "probe-cnt",
