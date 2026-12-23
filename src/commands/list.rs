@@ -12,9 +12,12 @@ use tabled::{
     settings::{Alignment, Color, Style},
 };
 
-use super::{Exit, run::turn};
+use super::{
+    Exit,
+    run::{name_jobs, turn},
+};
 use crate::{
-    data::AllUsage,
+    data::{AllUsage, UsageInfo},
     options::{cli::List, output::OutputMode},
     queue::{Claim, Claims, Queue},
     writer,
@@ -129,13 +132,13 @@ fn utilization_cell(percent: f64) -> String {
 }
 
 fn status_cell(row: &Row, color: bool) -> String {
-    if let [job] = row.jobs[..] {
-        let prefix = if row.status == "Kept" {
-            "For job"
+    if !row.jobs.is_empty() {
+        let jobs = name_jobs(&row.jobs);
+        if row.status == "Kept" {
+            format!("For {jobs}")
         } else {
-            "Job"
-        };
-        format!("{prefix} {job}")
+            jobs.replacen('j', "J", 1)
+        }
     } else if color && row.status == "Available" {
         Color::FG_BRIGHT_YELLOW.colorize(row.status)
     } else {
@@ -172,10 +175,30 @@ impl List {
             .and_then(|queue| Ok(turn::outlook(&queue, &usage)?.claims))
             .unwrap_or_else(|err| {
                 log::warn!("cannot tell which cards are reserved: {err:#}");
-                Claims::new()
+                Claims::default()
             });
         self.show(&usage, &claims)?;
         Ok(Exit::OK)
+    }
+
+    /// Tells who uses a card, or is going to, and which jobs these are.
+    fn status(&self, card: usize, stats: UsageInfo, claims: &Claims) -> (&'static str, Vec<u32>) {
+        let (mut running, mut waiting) = (Vec::new(), Vec::new());
+        for stake in claims.on(card) {
+            match stake.claim {
+                Claim::Running(job) => running.push(job),
+                Claim::Waiting(job) => waiting.push(job),
+            }
+        }
+        if !running.is_empty() {
+            ("Reserved", running)
+        } else if !waiting.is_empty() {
+            ("Kept", waiting)
+        } else if self.filter.accepts_usage(stats) {
+            ("Available", waiting)
+        } else {
+            ("In use", waiting)
+        }
     }
 
     /// Prints the cards in `usage`, and which jobs have a claim to them.
@@ -201,12 +224,7 @@ impl List {
             .iter()
             .map(|&(index, stats)| {
                 self.filter.log_idle(index, stats);
-                let (status, jobs) = match claims.get(&index) {
-                    Some(&Claim::Running(job)) => ("Reserved", vec![job]),
-                    Some(&Claim::Waiting(job)) => ("Kept", vec![job]),
-                    None if self.filter.accepts_usage(stats) => ("Available", Vec::new()),
-                    None => ("In use", Vec::new()),
-                };
+                let (status, jobs) = self.status(index, stats, claims);
                 Row {
                     index,
                     memory_total_mib: stats.memory_total_mib,

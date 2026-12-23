@@ -123,14 +123,14 @@ impl Filter {
                         format!(
                             "used {} <= {}",
                             mib_label(stats.memory_used_mib),
-                            mib_label(threshold_mib(max, stats.memory_total_mib))
+                            mib_label(max.mib(stats.memory_total_mib))
                         )
                     },
                     |min| {
                         format!(
                             "free {} >= {}",
                             mib_label(stats.memory_free_mib),
-                            mib_label(threshold_mib(min, stats.memory_total_mib))
+                            mib_label(min.mib(stats.memory_total_mib))
                         )
                     },
                 );
@@ -192,7 +192,7 @@ impl Filter {
     /// Checks the free (or default used) VRAM bound.
     fn memory_miss(&self, stats: UsageInfo) -> Option<UsageMiss> {
         if let Some(min) = self.min_vram {
-            let limit_mib = threshold_mib(min, stats.memory_total_mib);
+            let limit_mib = min.mib(stats.memory_total_mib);
             if stats.memory_free_mib < limit_mib {
                 return Some(UsageMiss::Free {
                     free_mib: stats.memory_free_mib,
@@ -202,7 +202,7 @@ impl Filter {
             }
         } else {
             let value = self.max_vram.unwrap_or(DEFAULT_MAX_VRAM);
-            let limit_mib = threshold_mib(value, stats.memory_total_mib);
+            let limit_mib = value.mib(stats.memory_total_mib);
             if stats.memory_used_mib > limit_mib {
                 return Some(UsageMiss::Used {
                     used_mib: stats.memory_used_mib,
@@ -250,15 +250,6 @@ impl Filter {
         usage
             .iter()
             .filter(|(index, _)| self.accepts_index(*index))
-            .collect()
-    }
-
-    /// Indices of `candidates` that are idle, in ascending order.
-    pub fn idle_cards(&self, candidates: &[(usize, UsageInfo)]) -> Vec<usize> {
-        candidates
-            .iter()
-            .filter(|(_, stats)| self.accepts_usage(*stats))
-            .map(|(index, _)| *index)
             .collect()
     }
 }
@@ -342,14 +333,6 @@ fn threshold_note(value: Vram) -> String {
     match value {
         Vram::Bytes(_) => String::new(),
         Vram::Percent(percent) => format!(", {}% of total", percent.0),
-    }
-}
-
-fn threshold_mib(value: Vram, total_mib: f64) -> f64 {
-    match value {
-        #[allow(clippy::cast_precision_loss)] // VRAM sizes are within f64's exact integer range.
-        Vram::Bytes(bytes) => bytes as f64 / (1024.0 * 1024.0),
-        Vram::Percent(percent) => total_mib * percent.0 / 100.0,
     }
 }
 

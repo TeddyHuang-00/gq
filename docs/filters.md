@@ -139,4 +139,5 @@ Ranges that mention absent cards still warn as described above.
 Filters only see what a card is doing right now.
 A job that is still loading uses no memory yet, so no threshold can tell its card from a free one.
 That is why `gq run` also [reserves](run.md#reservation) the cards it selects, and never selects a card that another of your `gq` jobs holds, even if it passes every filter.
+To put several small jobs on one card, let them [share](run.md#sharing-a-card) it.
 Programs that were not started through `gq` can still take a card between the probe and the spawn.

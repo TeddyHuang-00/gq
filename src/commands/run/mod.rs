@@ -104,19 +104,27 @@ impl Request {
     /// Describes why the present cards can never satisfy the request.
     pub(super) fn shortfall(&self, candidates: usize, present: &[usize]) -> Option<String> {
         let count = self.select.count();
+        let share = self.select.share.is_some();
         if candidates == 0 {
+            let options = if share {
+                "--share and --include/--exclude"
+            } else {
+                "--include/--exclude"
+            };
             return Some(format!(
-                "no GPUs match the filter; present: {present:?}; check --include/--exclude"
+                "no GPUs match the filter; present: {present:?}; check {options}"
             ));
         }
         if candidates >= count {
             return None;
         }
-        let hint = if self.filter.has_index_filter() {
-            "lower -k or widen --include/--exclude"
-        } else {
-            "lower -k"
-        };
+        let mut hint = "lower -k".to_owned();
+        if share {
+            hint.push_str(" or --share");
+        }
+        if self.filter.has_index_filter() {
+            hint.push_str(" or widen --include/--exclude");
+        }
         Some(format!(
             "requested {count} GPUs but only {candidates} candidates are available; {hint} \
              (present: {present:?})"

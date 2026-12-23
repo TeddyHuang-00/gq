@@ -4,12 +4,17 @@
 //! ahead of it, but only on cards that none of them can use right now. So a job
 //! that needs many cards is not starved by a stream of small ones, and a job
 //! that waits for one particular card does not keep the others idle.
+//!
+//! A job with `--share` only claims a part of a card. While others can join, a
+//! shared card may never be free again. So a job that has to wait keeps them
+//! from joining the cards that it still lacks.
 
 use std::{collections::BTreeMap, fmt};
 
 use crate::{
     data::{AllUsage, LinkProfile, Topology, UsageInfo},
     options::cli::Request,
+    units::quantity::Vram,
 };
 
 /// What topology-aware selection knows about the links between cards.
@@ -39,7 +44,110 @@ pub enum Claim {
     Waiting(u32),
 }
 
-pub type Claims = BTreeMap<usize, Claim>;
+/// A claim to a card, or to a part of its memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stake {
+    pub claim: Claim,
+    /// The memory that the claim is about, unless it is the whole card.
+    share: Option<Vram>,
+}
+
+/// All claims to the cards.
+#[derive(Clone, Debug, Default)]
+pub struct Claims(BTreeMap<usize, Vec<Stake>>);
+
+impl Claims {
+    /// Adds a claim to `share` of `card`, or to all of it.
+    pub fn add(&mut self, card: usize, claim: Claim, share: Option<Vram>) {
+        self.0.entry(card).or_default().push(Stake { claim, share });
+    }
+
+    /// The claims to `card`.
+    pub fn on(&self, card: usize) -> &[Stake] {
+        self.0.get(&card).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `card` belongs to jobs that all leave a part of it to others.
+    pub fn is_shared(&self, card: usize) -> bool {
+        let stakes = self.on(card);
+        !stakes.is_empty() && stakes.iter().all(|stake| stake.share.is_some())
+    }
+}
+
+/// By how many MiB shares may exceed a card: ten times 10% can be more than
+/// 100%.
+const ROUNDING: f64 = 0.1;
+
+/// What there is for one job to choose from.
+struct Choice<'a> {
+    request: &'a Request,
+    /// The cards that the job may use at some time. Memory counts as used if
+    /// it is reserved, too.
+    candidates: Vec<(usize, UsageInfo)>,
+    /// Those that it can use now, the preferred ones first.
+    free: Vec<usize>,
+}
+
+impl<'a> Choice<'a> {
+    fn new(request: &'a Request, usage: &AllUsage, claims: &Claims) -> Self {
+        let mut candidates = request.candidates(usage);
+        // To fill up shared cards leaves others to jobs that need all of one.
+        let (mut shared, mut free) = (Vec::new(), Vec::new());
+        for (card, stats) in &mut candidates {
+            let total = stats.memory_total_mib;
+            let part = |stake: &Stake| stake.share.map_or(total, |share| share.mib(total));
+            let stakes = claims.on(*card);
+            let claimed = stakes.iter().map(part).sum::<f64>();
+            if stakes.is_empty() {
+                if request.filter.accepts_usage(*stats) {
+                    free.push(*card);
+                }
+            } else if let Some(share) = request.select.share
+                && claims.is_shared(*card)
+                && claimed + share.mib(total) <= total + ROUNDING
+            {
+                // What running jobs have reserved is no sign of a busy card.
+                let running = |stake: &&Stake| matches!(stake.claim, Claim::Running(_));
+                let expected = stakes.iter().filter(running).map(part).sum::<f64>();
+                let unexpected = UsageInfo {
+                    memory_used_mib: (stats.memory_used_mib - expected).max(0.0),
+                    ..*stats
+                };
+                if request.filter.accepts_usage(unexpected) {
+                    shared.push(*card);
+                }
+            }
+            stats.memory_used_mib = stats.memory_used_mib.max(claimed);
+        }
+        shared.append(&mut free);
+        Self {
+            request,
+            candidates,
+            free: shared,
+        }
+    }
+
+    /// The cards to start on, if there are enough of them.
+    fn select(&self, links: &Links) -> Option<Vec<usize>> {
+        let topology = links.topology(&self.candidates);
+        let Self {
+            request,
+            candidates,
+            free,
+        } = self;
+        request
+            .select
+            .select(candidates, free, topology, &links.profile)
+    }
+
+    /// Those of `cards` that could be among the cards to start on.
+    fn usable(&self, cards: &[usize], links: &Links) -> Vec<usize> {
+        let topology = links.topology(&self.candidates);
+        self.request
+            .select
+            .usable(&self.candidates, cards, topology, &links.profile)
+    }
+}
 
 /// Why a job cannot start now.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -88,66 +196,67 @@ impl fmt::Display for Shortage {
 }
 
 /// Adds the claims of the job `id`, which is waiting ahead: the cards it can
-/// start on, or else the free cards it is collecting.
+/// start on, or else those it is collecting.
 pub fn claim(claims: &mut Claims, id: u32, request: &Request, usage: &AllUsage, links: &Links) {
     log::debug!("planning for job {id}, which is ahead");
-    let candidates = request.filter.candidates(usage);
-    if candidates.len() < request.select.count() {
+    let count = request.select.count();
+    let choice = Choice::new(request, usage, claims);
+    if choice.candidates.len() < count {
         // It cannot start before a missing card is back.
         return;
     }
-    let mut free = request.filter.idle_cards(&candidates);
-    free.retain(|card| !claims.contains_key(card));
-    let topology = links.topology(&candidates);
-    let cards = request
-        .select
-        .select(&candidates, &free, topology, &links.profile)
-        .unwrap_or_else(|| {
-            request
-                .select
-                .usable(&candidates, &free, topology, &links.profile)
-        });
-    claims.extend(cards.into_iter().map(|card| (card, Claim::Waiting(id))));
+    let cards = choice.select(links).unwrap_or_else(|| {
+        let mut cards = choice.usable(&choice.free, links);
+        let shared = choice.candidates.iter().map(|(card, _)| *card);
+        let shared = shared
+            .filter(|card| claims.is_shared(*card) && !choice.free.contains(card))
+            .collect::<Vec<_>>();
+        let missing = count.saturating_sub(cards.len());
+        cards.extend(choice.usable(&shared, links).into_iter().take(missing));
+        cards
+    });
+    for card in cards {
+        claims.add(card, Claim::Waiting(id), request.select.share);
+    }
 }
 
-/// Selects cards that are idle and that nobody else claims.
+/// Selects cards that are idle and that nobody else claims, or that have room
+/// for one more job that shares them.
 pub fn decide(
     request: &Request,
     usage: &AllUsage,
     links: &Links,
     claims: &Claims,
 ) -> Result<Vec<usize>, Shortage> {
-    let candidates = request.filter.candidates(usage);
+    let choice = Choice::new(request, usage, claims);
     let mut shortage = Shortage {
         needed: request.select.count(),
-        candidates: candidates.len(),
+        candidates: choice.candidates.len(),
+        free: choice.free.len(),
         ..Shortage::default()
     };
-    for (card, _) in &candidates {
-        match claims.get(card) {
-            Some(Claim::Running(job)) => {
-                shortage.reserved += 1;
-                log::debug!("GPU{card}: reserved for job {job}");
+    for (card, stats) in &choice.candidates {
+        let stakes = claims.on(*card);
+        for Stake { claim, share } in stakes {
+            let part = share.map_or_else(String::new, |share| {
+                format!("{:.0} MiB ", share.mib(stats.memory_total_mib))
+            });
+            match claim {
+                Claim::Running(job) => log::debug!("GPU{card}: {part}reserved for job {job}"),
+                Claim::Waiting(job) => {
+                    log::debug!("GPU{card}: {part}kept for job {job}, which is ahead");
+                }
             }
-            Some(Claim::Waiting(job)) => {
-                shortage.held += 1;
-                log::debug!("GPU{card}: kept for job {job}, which is ahead");
-            }
-            None => {}
+        }
+        let is_waiting = |stake: &Stake| matches!(stake.claim, Claim::Waiting(_));
+        if stakes.is_empty() || choice.free.contains(card) {
+        } else if stakes.iter().all(is_waiting) {
+            shortage.held += 1;
+        } else {
+            shortage.reserved += 1;
         }
     }
-    let mut free = request.filter.idle_cards(&candidates);
-    free.retain(|card| !claims.contains_key(card));
-    shortage.free = free.len();
-    request
-        .select
-        .select(
-            &candidates,
-            &free,
-            links.topology(&candidates),
-            &links.profile,
-        )
-        .ok_or(shortage)
+    choice.select(links).ok_or(shortage)
 }
 
 /// Whether `ahead` leaves nothing for `behind` for as long as it waits.
@@ -155,8 +264,23 @@ pub fn decide(
 /// Jobs behind such a job need not look at the cards at all. In a queue of
 /// similar jobs, only the first one runs `nvidia-smi`.
 pub fn blocks(ahead: &Request, behind: &Request) -> bool {
+    let (first, second) = (&ahead.select, &behind.select);
+    let blocks = match (first.share, second.share) {
+        // The one ahead takes every card that gets free.
+        (None, None) => true,
+        // It may leave a part of a card, but then a job that needs no less
+        // cannot start either.
+        (Some(_), None) => first.count <= second.count,
+        (Some(Vram::Bytes(share)), Some(Vram::Bytes(other))) => {
+            first.count <= second.count && share <= other
+        }
+        (Some(Vram::Percent(share)), Some(Vram::Percent(other))) => {
+            first.count <= second.count && share.0 <= other.0
+        }
+        _ => false,
+    };
     // A topology-aware job only claims cards of its best-connected groups.
-    !ahead.select.needs_topology() && ahead.filter == behind.filter
+    blocks && !first.needs_topology() && ahead.filter == behind.filter
 }
 
 #[cfg(test)]
@@ -190,11 +314,20 @@ mod tests {
         running: &[usize],
         links: &Links,
     ) -> Result<Vec<usize>, Shortage> {
+        let mut claims = Claims::default();
+        for &card in running {
+            claims.add(card, Claim::Running(100), None);
+        }
+        outcome_with(claims, jobs, idle, links)
+    }
+
+    fn outcome_with(
+        mut claims: Claims,
+        jobs: &[&str],
+        idle: &[usize],
+        links: &Links,
+    ) -> Result<Vec<usize>, Shortage> {
         let usage = usage(idle);
-        let mut claims = running
-            .iter()
-            .map(|&card| (card, Claim::Running(100)))
-            .collect::<Claims>();
         let [ahead @ .., last] = jobs else {
             panic!("no jobs");
         };
@@ -261,6 +394,82 @@ mod tests {
         assert_eq!(plan(&[pair, ""], &[0, 2, 3]), None);
     }
 
+    /// The outcome for the last of `jobs` while others run on card 0, which
+    /// has 48 GiB, and which reserve `shares` of it.
+    fn shared(shares: &[&str], jobs: &[&str], idle: &[usize]) -> Option<Vec<usize>> {
+        let mut claims = Claims::default();
+        for share in shares {
+            let share = request(&format!("--share {share}")).select.share;
+            claims.add(0, Claim::Running(100), share);
+        }
+        outcome_with(claims, jobs, idle, &Links::default()).ok()
+    }
+
+    #[test]
+    fn a_shared_card_takes_jobs_until_it_is_full() {
+        // It is filled up before the next one is used.
+        assert_eq!(shared(&["20G"], &["--share 20G"], &[0, 1]), Some(vec![0]));
+        assert_eq!(
+            shared(&["20G"; 2], &["--share 20G"], &[0, 1]),
+            Some(vec![1])
+        );
+        assert_eq!(shared(&["25%"; 3], &["--share 25%"], &[0]), Some(vec![0]));
+        assert_eq!(shared(&["25%"; 4], &["--share 1G"], &[0]), None);
+        // Fractions do not add up to exactly 1.
+        for (count, percent) in [(9, "10%"), (19, "5%"), (39, "2.5%"), (99, "1%")] {
+            let options = format!("--share {percent}");
+            let jobs = vec![percent; count];
+            assert_eq!(shared(&jobs, &[&options], &[0]), Some(vec![0]), "{percent}");
+        }
+        assert_eq!(
+            shared(&["1G"], &["-k 2 --share 1G"], &[0, 3]),
+            Some(vec![0, 3])
+        );
+        // Jobs that wait ahead need their part, too.
+        let jobs = ["--share 30G", "--share 20G", "--share 18G", "--share 1G"];
+        assert_eq!(shared(&[], &jobs, &[0, 1]), Some(vec![0]));
+        assert_eq!(shared(&[], &jobs[..3], &[0]), None);
+        // The others have not used their memory yet, but they will.
+        let jobs = ["--share 1G --strategy min-used"];
+        assert_eq!(shared(&["1G"], &jobs, &[0, 1]), Some(vec![1]));
+    }
+
+    #[test]
+    fn only_jobs_that_share_get_a_shared_card() {
+        assert_eq!(shared(&["1G"], &[""], &[0]), None);
+        assert_eq!(shared(&["1G"], &["-i 0 --min-vram 1G"], &[0]), None);
+        assert!(outcome(&["--share 1G"], &[0], &[0], &Links::default()).is_err());
+    }
+
+    #[test]
+    fn a_shared_card_is_busy_if_more_is_used_than_reserved() {
+        // Card 0 is not idle: 1 GiB is in use.
+        assert_eq!(shared(&["1G"], &["--share 1G"], &[]), Some(vec![0]));
+        assert_eq!(shared(&["512M"], &["--share 1G"], &[]), None);
+        assert_eq!(shared(&["1G"], &["--share 1G --min-vram 47G"], &[]), None);
+        // A job that has not started yet does not explain it.
+        assert_eq!(shared(&["1M"], &["--share 1G", "--share 1G"], &[]), None);
+    }
+
+    #[test]
+    fn sharing_does_not_starve_a_job_that_needs_more() {
+        let small = "--share 1G";
+        assert_eq!(shared(&["20G"], &["", small], &[0]), None);
+        assert_eq!(shared(&["20G"], &["--share 30G", small], &[0]), None);
+        assert_eq!(shared(&["20G"], &["-k 2", small], &[0, 1]), None);
+        // It has found all it needs, or it does not want this card.
+        assert_eq!(shared(&["20G"], &["", small], &[0, 1]), Some(vec![0]));
+        assert_eq!(shared(&["20G"], &["-i 1", small], &[0]), Some(vec![0]));
+    }
+
+    #[test]
+    fn a_share_has_to_fit_on_a_card() {
+        let candidates = |options: &str| request(options).candidates(&usage(&[0])).len();
+        assert_eq!(candidates("--share 47G"), 4);
+        assert_eq!(candidates("--share 49G"), 0);
+        assert_eq!(candidates("--share 100% -i 1-2"), 2);
+    }
+
     #[test]
     fn only_a_similar_job_ahead_blocks() {
         let blocks = |ahead: &str, behind: &str| blocks(&request(ahead), &request(behind));
@@ -270,6 +479,13 @@ mod tests {
         assert!(!blocks("-i 0", ""));
         assert!(!blocks("", "--min-vram 8G"));
         assert!(!blocks("-k 2 --strategy topology-aware", "-k 2"));
+        assert!(blocks("--share 1G", "--share 1024M"));
+        assert!(blocks("--share 10%", "-k 2 --share 20%"));
+        assert!(blocks("--share 1G", ""));
+        assert!(!blocks("", "--share 1G"));
+        assert!(!blocks("--share 2G", "--share 1G"));
+        assert!(!blocks("-k 2 --share 1G", "--share 1G"));
+        assert!(!blocks("--share 1%", "--share 40G"));
     }
 
     #[test]

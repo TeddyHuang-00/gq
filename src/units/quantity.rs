@@ -55,6 +55,16 @@ impl Vram {
         };
         Ok(Self::Bytes(bytes(token, factor, input)?))
     }
+
+    /// The size in MiB on a card with `total_mib` of memory.
+    #[must_use]
+    pub fn mib(self, total_mib: f64) -> f64 {
+        match self {
+            #[allow(clippy::cast_precision_loss)] // Sizes are within f64's exact integer range.
+            Self::Bytes(bytes) => bytes as f64 / (1024.0 * 1024.0),
+            Self::Percent(percent) => total_mib * percent.0 / 100.0,
+        }
+    }
 }
 
 impl Percent {

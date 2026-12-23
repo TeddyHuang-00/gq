@@ -289,7 +289,7 @@ impl<'a> Turn<'a> {
         if present.is_empty() {
             bail!("nvidia-smi reported no cards");
         }
-        let candidates = filter.candidates(usage);
+        let candidates = self.request.candidates(usage);
         let indices = candidates
             .iter()
             .map(|(index, _)| *index)
@@ -316,8 +316,11 @@ impl<'a> Turn<'a> {
             }
         }
         if let Some(problem) = self.request.shortfall(indices.len(), &present) {
-            let outer = jobs.inside.as_ref().map(|(outer, _)| {
-                format!("; a run inside job {outer} can only use the GPUs of that job")
+            let outer = jobs.inside.as_ref().map(|outer| {
+                format!(
+                    "; a run inside job {} can only use the GPUs of that job",
+                    outer.id
+                )
             });
             let problem = problem + &outer.unwrap_or_default();
             if first {

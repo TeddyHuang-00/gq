@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     options::cli::{Cli, Commands, Request},
     process::Process,
+    units::quantity::Vram,
 };
 
 /// What gq remembers about a job.
@@ -67,6 +68,11 @@ impl Record {
             None if self.gpus.is_some() => State::Running,
             None => State::Waiting,
         }
+    }
+
+    /// How much of its cards the job uses, unless it does not share them.
+    pub fn share(&self) -> Option<Vram> {
+        self.request()?.select.share
     }
 
     /// What the job asks for, unless another version of gq wrote the record.

@@ -195,9 +195,9 @@ impl AllUsage {
         Ok(outputs)
     }
 
-    /// Forgets all cards except `cards`.
-    pub fn retain(&mut self, cards: &[usize]) {
-        self.cards.retain(|card, _| cards.contains(card));
+    /// Drops the cards for which `keep`, which can also adjust them, is false.
+    pub fn retain(&mut self, mut keep: impl FnMut(usize, &mut UsageInfo) -> bool) {
+        self.cards.retain(|&card, stats| keep(card, stats));
     }
 
     /// Runs `nvidia-smi` to get usage info and aggregate over time.

@@ -39,9 +39,9 @@ const FOREGROUND_HISTORY: usize = 100;
 /// The jobs that compete for the same cards, at one moment.
 #[derive(Default)]
 pub struct Jobs {
-    /// The job that these were started in, and its cards. All other jobs
-    /// compete for the cards of the host.
-    pub inside: Option<(u32, Vec<usize>)>,
+    /// The job that these were started in. All other jobs compete for the cards
+    /// of the host.
+    pub inside: Option<Outer>,
     /// Cards reserved for the running ones.
     pub reserved: Claims,
     /// Jobs that wait for cards, in the order in which they take turns.
@@ -49,6 +49,14 @@ pub struct Jobs {
     /// Jobs that wait for others to succeed, and which of those have not done
     /// so yet.
     pub held: Vec<(Waiting, Vec<u32>)>,
+}
+
+/// A running job that others can be started in.
+pub struct Outer {
+    pub id: u32,
+    cards: Vec<usize>,
+    /// Whether other jobs use its cards as well.
+    shares: bool,
 }
 
 /// A job that waits.
@@ -94,8 +102,14 @@ impl Jobs {
     /// The part of `usage` that these jobs may see.
     pub fn limit(&self, usage: &AllUsage) -> AllUsage {
         let mut usage = usage.clone();
-        if let Some((_, cards)) = &self.inside {
-            usage.retain(cards);
+        if let Some(outer) = &self.inside {
+            usage.retain(|card, stats| {
+                if outer.shares {
+                    // That may well be the memory of the other jobs.
+                    stats.memory_used_mib = 0.0;
+                }
+                outer.cards.contains(&card)
+            });
         }
         usage
     }
@@ -212,12 +226,17 @@ impl Queue {
     pub fn groups(&self) -> Result<BTreeMap<Option<u32>, Jobs>> {
         let mut records = self.records()?;
         records.retain(|record| self.is_alive(record.id));
+        records.sort_unstable_by_key(|record| record.id);
         let mut groups = BTreeMap::from([(None, Jobs::default())]);
         for record in &records {
             if let Some(cards) = &record.gpus {
-                let inside = Some((record.id, cards.clone()));
+                let outer = Outer {
+                    id: record.id,
+                    cards: cards.clone(),
+                    shares: record.share().is_some(),
+                };
                 let jobs = Jobs {
-                    inside,
+                    inside: Some(outer),
                     ..Jobs::default()
                 };
                 groups.insert(Some(record.id), jobs);
@@ -231,8 +250,10 @@ impl Queue {
                 continue;
             };
             if let Some(cards) = &record.gpus {
-                jobs.reserved
-                    .extend(cards.iter().map(|&card| (card, Claim::Running(id))));
+                let share = record.share();
+                for &card in cards {
+                    jobs.reserved.add(card, Claim::Running(id), share);
+                }
                 continue;
             }
             // A suspended job cannot take its turn, so nobody waits for it.

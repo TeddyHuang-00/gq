@@ -151,6 +151,7 @@ There is no fallback to a lower-scoring group.
 
 If several idle combinations have exactly the target score, the first one in ascending index order is selected.
 Since idle indices are sorted and combinations are generated in that order, this is the lowest-index combination.
+With `--share`, cards that are [shared already](run.md#sharing-a-card) come before the others.
 
 At Debug, `gq` logs the candidate target tuple and then either the selected combination or that no idle combination matched it.
 Debug requires `-vv`, and the Info wait message requires `-v`; the default Warn level only shows warnings and errors.

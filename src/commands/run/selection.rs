@@ -8,9 +8,24 @@ use std::{
 use itertools::Itertools;
 
 use crate::{
-    data::{LinkProfile, Topology, UsageInfo},
-    options::select::{Select, Strategy},
+    data::{AllUsage, LinkProfile, Topology, UsageInfo},
+    options::{
+        cli::Request,
+        select::{Select, Strategy},
+    },
 };
+
+impl Request {
+    /// The cards that can ever satisfy the request, in ascending index order.
+    pub fn candidates(&self, usage: &AllUsage) -> Vec<(usize, UsageInfo)> {
+        let mut candidates = self.filter.candidates(usage);
+        if let Some(share) = self.select.share {
+            candidates
+                .retain(|(_, stats)| share.mib(stats.memory_total_mib) <= stats.memory_total_mib);
+        }
+        candidates
+    }
+}
 
 impl Select {
     /// Number of cards to select.
@@ -58,9 +73,9 @@ impl Select {
 
     /// Selects card indices for one run.
     ///
-    /// `candidates` is the whole candidate set with usage; `idle` is the
-    /// subset passing the usage predicate. Both are in ascending index order.
-    /// The returned indices are ascending in every strategy.
+    /// `candidates` is the whole candidate set with usage, in ascending index
+    /// order. `idle` is the subset that can be used now, the preferred cards
+    /// first. The returned indices are ascending in every strategy.
     pub fn select(
         &self,
         candidates: &[(usize, UsageInfo)],
@@ -74,8 +89,9 @@ impl Select {
         }
         match self.strategy {
             Strategy::First => {
-                let selected = idle[..count].to_vec();
-                log::debug!("strategy first: selected the lowest-index idle cards {selected:?}");
+                let mut selected = idle[..count].to_vec();
+                selected.sort_unstable();
+                log::debug!("strategy first: selected the first idle cards {selected:?}");
                 Some(selected)
             }
             Strategy::MinUsed => {
@@ -134,7 +150,7 @@ impl Select {
                     target.0,
                     target.1
                 );
-                let selected = idle
+                let mut selected = idle
                     .iter()
                     .copied()
                     .combinations(count)
@@ -142,6 +158,9 @@ impl Select {
                         compare_scores(combination_score(topology, combination, profile), target)
                             == Ordering::Equal
                     });
+                if let Some(combination) = &mut selected {
+                    combination.sort_unstable();
+                }
                 if let Some(combination) = &selected {
                     log::debug!(
                         "strategy topology-aware: selected {combination:?} matching the target"
@@ -226,7 +245,11 @@ mod tests {
     }
 
     fn selector(strategy: Strategy, count: u32) -> Select {
-        Select { count, strategy }
+        Select {
+            count,
+            strategy,
+            share: None,
+        }
     }
 
     fn topology_from_pairs(dimensions: usize, pairs: &[(usize, usize, LinkType)]) -> Topology {

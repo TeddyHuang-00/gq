@@ -177,7 +177,7 @@ However long the queue of similar runs is, only the first one calls `nvidia-smi`
 
 ## Reservation
 
-A card belongs to one `gq run` from the moment it is selected until the command ends.
+A card belongs to one job from the moment it is selected until the command ends, unless the job [shares](#sharing-a-card) it.
 Other runs of the same user skip it, whatever `nvidia-smi` shows.
 That matters most for a job that is still loading: for its first seconds or minutes the card looks idle.
 
@@ -191,6 +191,32 @@ The reservation depends on nothing but the running processes:
 Reservations live in `~/.local/state/gq/<hostname>`, with lock files in `/tmp/gq-<uid>`.
 [cli.md](cli.md#environment-variables) lists the variables that move them.
 Programs that were not started through `gq` reserve nothing; `gq` only notices them through the [filters](filters.md).
+
+## Sharing a card
+
+Small jobs can use a card together if each of them says how much of its memory it needs:
+
+```sh
+for seed in 1 2 3 4 5 6; do
+    gq add --share 7G -- python small.py --seed "$seed"
+done
+```
+
+On a card with 24 GiB, three of these jobs run at a time.
+`--share 25%` stands for a part of whatever card the job gets.
+
+- A job joins a card if its share and those of all others fit into the memory of the card.
+  What counts is what the others have reserved, even if they do not use it yet.
+- A card is only shared by jobs that all have `--share`.
+- Cards that are shared already are filled up before the next one is used.
+  `--strategy min-used` spreads the jobs instead.
+- The [filters](filters.md) apply as usual, except that memory which the others have reserved does not count as used.
+  If much more than that is in use, nobody joins.
+- A job that waits for more than a shared card has left keeps others from joining, so it gets the card once the present ones have ended.
+
+`gq` cannot enforce a share.
+A job that takes more than it has reserved can make the others run out of memory, so leave some headroom.
+Some frameworks take most of a card by default, whatever they need; JAX has [settings](https://docs.jax.dev/en/latest/gpu_memory_allocation.html) to change that.
 
 ## Runs inside a job
 

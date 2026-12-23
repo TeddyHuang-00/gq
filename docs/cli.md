@@ -52,6 +52,7 @@ gq run [OPTIONS] [COMMAND]...
 | `--probe-count <COUNT>`        | 1                 | Number of samples per probe round, one second apart. Alias: `--probe-cnt`.                                                                       |
 | `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                                       |
 | `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                                         |
+| `--share <SIZE_OR_PERCENT>`    | whole cards       | Reserve only this much VRAM on each card, so that other jobs with `--share` can [use the rest](run.md#sharing-a-card).                           |
 | `--poll <SECONDS>`             | 10                | Longest interval between probe rounds.                                                                                                           |
 | `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                                                  |
 | `--after <JOB,...>`            | none              | Start only once these jobs have succeeded. Takes ids and inclusive ranges, such as `3,5-7`.                                                      |
@@ -193,6 +194,7 @@ gq list [OPTIONS]
 `gq list` probes the cards and prints their current status.
 It accepts the same filter options as `gq run` (`--include`, `--exclude`, `--max-vram`, `--min-vram`, `--max-utilization`, `--max-foreign-apps`, `--max-any-apps`, and `--probe-count`).
 A card that belongs to a running job is marked with it, as in `Job 12`.
+A card that several jobs share is marked with all of them, as in `Jobs 12,13`.
 A free card that a waiting job is about to get, or keeps until it has enough of them, is marked as in `For job 13`.
 Of the others, a card that passes the idle predicate is marked `Available`, and the rest are marked `In use`.
 
