@@ -14,6 +14,7 @@ flowchart TD
     GQ --> ADD["gq add [OPTIONS] COMMAND..."]
     GQ --> STATUS["gq status [OPTIONS] [JOB]..."]
     GQ --> LOG["gq log [OPTIONS] [JOB]"]
+    GQ --> CANCEL["gq cancel [OPTIONS] JOB..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -90,13 +91,14 @@ It shows all running jobs, the next 10 that wait, and the last 10 that have ende
 | `-a, --all`             | off      | Show every job.                                                                   |
 | `-f, --format <FORMAT>` | `pretty` | Output format: `pretty`, `json`, or `csv`. The last two always contain every job. |
 
-| State     | Meaning                                                                                             |
-| --------- | --------------------------------------------------------------------------------------------------- |
-| `waiting` | The job waits for cards. The reason is computed from the queue and one probe.                       |
-| `running` | Its command runs.                                                                                   |
-| `done`    | Its command exited with 0.                                                                          |
-| `failed`  | Its command exited with another code, was killed by a signal, or never started, as after a timeout. |
-| `lost`    | It was killed together with its `gq` process, or the host went down. The exit code is unknown.      |
+| State       | Meaning                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `waiting`   | The job waits for cards. The reason is computed from the queue and one probe.                       |
+| `running`   | Its command runs.                                                                                   |
+| `done`      | Its command exited with 0.                                                                          |
+| `failed`    | Its command exited with another code, was killed by a signal, or never started, as after a timeout. |
+| `cancelled` | The user ended it with `gq cancel`.                                                                 |
+| `lost`      | It was killed together with its `gq` process, or the host went down. The exit code is unknown.      |
 
 ## gq log
 
@@ -111,6 +113,26 @@ gq log [OPTIONS] [JOB]
 | --------------------- | --------- | -------------------------------------------------------------- |
 | `-f, --follow`        | off       | Print new output as it arrives, until the job ends.            |
 | `-n, --lines <COUNT>` | all lines | Start with the last lines instead of the beginning of the log. |
+
+## gq cancel
+
+```text
+gq cancel [OPTIONS] JOB...
+```
+
+`gq cancel` takes waiting jobs out of the queue and stops running ones, in the background or in another terminal.
+`JOB` is an id or an inclusive range, such as `3` or `5-7`.
+`gq kill` does the same.
+
+A running command gets SIGTERM, then has 30 seconds to end by itself.
+What is left of the job after that is killed, including processes that the command started in sessions of their own.
+`gq cancel` returns when the jobs are gone.
+It exits 0, also if a job had ended already, and 1 if a job does not exist or cannot be stopped.
+
+| Option        | Default | Meaning                                                       |
+| ------------- | ------- | ------------------------------------------------------------- |
+| `-a, --all`   | off     | Cancel every job of yours. Conflicts with `JOB`.              |
+| `-f, --force` | off     | Kill running commands at once instead of asking them to stop. |
 
 ## gq list
 
@@ -181,7 +203,7 @@ A running child inherits gq's standard input, output, and error.
 | 75    | Transient failure: no matching idle GPUs in a single round, no idle match in `--dry-run`, timeout expired, or probe failure under `--no-wait`. Retry later.                                          |
 | 126   | Permission denied for the command or working directory, or the file is not a valid executable format.                                                                                                |
 | 127   | Command or its `#!` interpreter was not found.                                                                                                                                                       |
-| 128+n | Terminated by signal `n` (for example 143 is SIGTERM). `gq` also returns this when it forwarded the signal to the child.                                                                             |
+| 128+n | Terminated by signal `n` (for example 143 is SIGTERM). `gq` also returns this when it forwarded the signal to the child. A run that was cancelled with `gq cancel` returns 143.                      |
 | other | A child exit code not covered above, 0 through 255.                                                                                                                                                  |
 
 ## Environment variables

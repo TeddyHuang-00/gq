@@ -52,6 +52,20 @@ Time is how long a job has been waiting or running, or how long it ran.
 A `gq run` appears in `gq status` too, once it waits or runs.
 `gq` remembers the last 100 of those that ended, and every background job.
 
+## Stop a job
+
+```sh
+gq cancel 9 11-13
+```
+
+Jobs that wait leave the queue.
+A running command gets SIGTERM and has 30 seconds to end, for example to save a checkpoint; `--force` does not give it that time.
+Then everything the job has started is killed, so no forgotten worker stays on the GPU.
+
+The same happens to processes that are left when a command ends by itself, as after a crash.
+A background job is over when its command is, so do not use `gq add` to start a server that puts itself into the background.
+Jobs that a job has added are not affected.
+
 ## What keeps a job going
 
 There is no daemon.

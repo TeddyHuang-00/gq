@@ -21,7 +21,7 @@ use rustix::{
 };
 
 use super::{
-    Exit, USAGE_ERROR,
+    Exit, USAGE_ERROR, notice,
     run::{
         exec,
         signals::Signals,
@@ -161,6 +161,10 @@ pub fn supervise(id: &str) -> Result<Exit> {
 
     let exit =
         run(&mut job, &signals).unwrap_or_else(|error| Exit::because(1, format!("{error:#}")));
+    if signals.cancelled() {
+        job.cancel();
+        notice!("job {id} was cancelled");
+    }
     job.end(exit.code, exit.reason.clone())?;
     Ok(exit)
 }

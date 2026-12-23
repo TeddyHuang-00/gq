@@ -99,6 +99,20 @@ impl Job {
         std::mem::forget(self);
     }
 
+    /// Notes that the user wants the job to end.
+    pub fn cancel(&mut self) {
+        if !self.record.cancelled {
+            self.record.cancelled = true;
+            if let Err(err) = self.save() {
+                log::warn!("{err:#}");
+            }
+        }
+    }
+
+    pub const fn is_cancelled(&self) -> bool {
+        self.record.cancelled
+    }
+
     /// Moves the job to the history.
     pub fn end(mut self, code: u8, note: Option<String>) -> Result<()> {
         self.record.ended = Some(Ending {

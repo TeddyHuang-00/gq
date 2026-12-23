@@ -30,6 +30,8 @@ pub struct Record {
     pub submitted: u64,
     /// When the command started.
     pub started: Option<u64>,
+    /// Whether the user has cancelled the job. It may take a while to end.
+    pub cancelled: bool,
     /// How the job ended.
     pub ended: Option<Ending>,
 }
@@ -54,6 +56,7 @@ impl Record {
     /// The state of the job, given whether some process still holds its lock.
     pub const fn state(&self, alive: bool) -> State {
         match &self.ended {
+            _ if self.cancelled && (self.ended.is_some() || !alive) => State::Cancelled,
             Some(ending) if ending.code == 0 => State::Done,
             Some(_) => State::Failed,
             None if !alive => State::Lost,
@@ -95,8 +98,21 @@ pub enum State {
     Done,
     /// Its command failed, or could not be started.
     Failed,
+    /// The user ended it with `gq cancel`.
+    Cancelled,
     /// It disappeared with its gq process, for example in a reboot.
     Lost,
+}
+
+impl State {
+    pub const ALL: [Self; 6] = [
+        Self::Waiting,
+        Self::Running,
+        Self::Done,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Lost,
+    ];
 }
 
 impl fmt::Display for State {
@@ -106,6 +122,7 @@ impl fmt::Display for State {
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
             Self::Lost => "lost",
         })
     }

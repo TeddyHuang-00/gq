@@ -135,6 +135,7 @@ impl Queue {
             gpus: None,
             submitted: now(),
             started: None,
+            cancelled: false,
             ended: None,
         };
         Job::new(self, lock, record, false)
@@ -298,6 +299,28 @@ impl Queue {
             Err(err) => Err(err),
         }
         .with_context(|| format!("cannot read the job queue {}", directory.display()))
+    }
+
+    /// Notes that the job `id` was cancelled, if its gq process cannot do so.
+    pub fn note_cancel(&self, id: u32) -> Result<()> {
+        let path = self.record_path(id);
+        let Some(mut record) = record::read(&path)? else {
+            return Ok(());
+        };
+        record.cancelled = true;
+        record::write(&path, &serde_json::to_string(&record)?)
+    }
+
+    /// The processes that keep the job `id` alive.
+    pub fn holders(&self, id: u32) -> Vec<Process> {
+        Process::holding(&self.lock_path(id))
+    }
+
+    /// The gq processes that look after background jobs other than `id`.
+    pub fn background_jobs(&self, id: u32) -> Vec<Process> {
+        let mut records = self.records().unwrap_or_default();
+        records.retain(|record| record.background && record.id != id);
+        records.iter().map(|record| record.gq).collect()
     }
 
     /// Whether a job's gq process, or the command it started, still runs.

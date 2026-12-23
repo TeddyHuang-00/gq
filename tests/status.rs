@@ -15,10 +15,9 @@ fn tells_why_jobs_wait() -> Result<()> {
     let stub = write_stub(&dir, &[(0, false), (1, true), (2, false)], &[])?;
     let holder = Holder::start(&stub, "holder", &["-i", "0"])?;
     holder.wait_started()?;
-    // Nobody stops these after the test, so they have to give up.
-    add(&stub, &["--timeout", "30", "-k", "3", "--", "true"])?;
-    add(&stub, &["--timeout", "30", "--", "true"])?;
-    add(&stub, &["--timeout", "30", "-i", "2", "--", "sleep", "5"])?;
+    add(&stub, &["-k", "3", "--", "true"])?;
+    add(&stub, &["--", "true"])?;
+    add(&stub, &["-i", "2", "--", "sleep", "5"])?;
 
     let jobs = status(&stub, &[])?;
     let seen = jobs

@@ -137,6 +137,30 @@ pub struct Log {
     pub lines: Option<usize>,
 }
 
+/// Takes jobs out of the queue, or stops them if they run already
+///
+/// A running command gets a SIGTERM and 30 seconds to end by itself. Then all
+/// processes that the job has started are killed.
+#[derive(Args, Debug)]
+pub struct Cancel {
+    /// The jobs to cancel, for example `3,5-7`
+    #[arg(
+        value_name = "JOB",
+        value_parser = range::parse,
+        value_delimiter = ',',
+        required_unless_present = "all"
+    )]
+    pub jobs: Vec<Range<usize>>,
+
+    /// Cancel every job of yours
+    #[arg(short, long, conflicts_with = "jobs")]
+    pub all: bool,
+
+    /// Kill running commands at once
+    #[arg(short, long)]
+    pub force: bool,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -177,6 +201,8 @@ pub enum Commands {
     Status(Status),
     #[command(visible_alias = "logs")]
     Log(Log),
+    #[command(visible_alias = "kill")]
+    Cancel(Cancel),
     List(List),
     Topo(Topology),
 }

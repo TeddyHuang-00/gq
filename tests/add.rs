@@ -2,15 +2,11 @@
 
 mod common;
 
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::Result;
-use common::{Holder, TempDir, Terminal, add, code, ended, gq, run, text, write_stub};
+use common::{Holder, TempDir, Terminal, add, code, ended, gq, job, run, text, write_stub};
+use serde_json::json;
 
 /// The output of the job `id`.
 fn log(stub: &Path, id: u32) -> Result<String> {
@@ -25,12 +21,11 @@ fn runs_in_the_background_and_keeps_output_and_exit_code() -> Result<()> {
         cat # Standard input is empty, so this ends at once.
         echo "job $GQ_JOB_ID on $CUDA_VISIBLE_DEVICES in $(basename "$PWD"), $FOO $PYTHONUNBUFFERED"
         echo oops >&2
-        sleep 0.5
+        until [ -e go ]; do sleep 0.02; done
         exit 3
     "#;
     let work = dir.path().join("work");
     fs::create_dir(&work)?;
-    let start = Instant::now();
     let output = gq(&stub)
         .args(["add", "--", "sh", "-c", script])
         .env("FOO", "inherited")
@@ -39,7 +34,8 @@ fn runs_in_the_background_and_keeps_output_and_exit_code() -> Result<()> {
     assert_eq!(code(&output), 0, "stderr: {}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "1\n");
     assert_eq!(text(&output.stderr), "");
-    assert!(start.elapsed() < Duration::from_millis(500), "it blocked");
+    assert_eq!(job(&stub, 1)?["exit_code"], json!(null));
+    fs::write(work.join("go"), "")?;
 
     let job = ended(&stub, 1)?;
     assert_eq!(log(&stub, 1)?, "job 1 on 0 in work, inherited 1\noops\n");

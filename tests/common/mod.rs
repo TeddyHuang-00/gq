@@ -42,7 +42,8 @@ fn usage_row(index: usize, busy: bool) -> String {
     )
 }
 
-/// A per-test temporary directory that removes itself on drop.
+/// A per-test temporary directory. On drop, it ends the jobs of the test and
+/// removes itself.
 pub struct TempDir {
     path: PathBuf,
 }
@@ -65,6 +66,10 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        if self.path.join("state").exists() {
+            let stub = self.path.join("nvidia-smi");
+            let _ = run(&stub, &["cancel", "--all", "--force"]);
+        }
         let _ = fs::remove_dir_all(&self.path);
     }
 }

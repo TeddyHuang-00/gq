@@ -86,6 +86,7 @@ impl Row {
         let note = match state {
             State::Waiting if record.gq.is_stopped() => Some("suspended".to_owned()),
             State::Waiting => reasons.get(&record.id).cloned(),
+            State::Running if record.cancelled => Some("being cancelled".to_owned()),
             State::Running if !record.gq.is_running() => {
                 Some("gq was killed, so the exit code will be unknown".to_owned())
             }
@@ -141,14 +142,14 @@ impl Row {
 
     fn state_cell(&self, color: bool) -> String {
         let text = match self.exit_code {
-            Some(code @ 1..) => format!("{} ({code})", self.state),
+            Some(code) if self.state == State::Failed => format!("{} ({code})", self.state),
             _ => self.state.to_string(),
         };
         let paint = match self.state {
             State::Waiting => Color::FG_BRIGHT_YELLOW,
             State::Running => Color::FG_BRIGHT_GREEN,
             State::Failed | State::Lost => Color::FG_BRIGHT_RED,
-            State::Done => return text,
+            State::Done | State::Cancelled => return text,
         };
         if color { paint.colorize(text) } else { text }
     }
@@ -157,7 +158,9 @@ impl Row {
     /// 5s`.
     fn summary(&self) -> String {
         let mut parts = vec![match self.exit_code {
-            Some(code @ 1..) => format!("{} with exit code {code}", self.state),
+            Some(code) if self.state == State::Failed => {
+                format!("{} with exit code {code}", self.state)
+            }
             _ => self.state.to_string(),
         }];
         if !self.gpus.is_empty() {
@@ -173,6 +176,7 @@ impl Row {
     fn sentence(&self) -> String {
         let verb = match self.state {
             State::Failed => "",
+            State::Cancelled => "was ",
             _ => "is ",
         };
         let note = self.note.as_ref().map(|note| format!(": {note}"));
@@ -298,16 +302,11 @@ fn print_table(rows: Vec<Row>, all: bool) {
         .map(|size| usize::from(size.ws_col))
         .filter(|&width| width > 0);
     println!("{}", render_pretty(&shown, width, color));
-    let counts = [State::Waiting, State::Done, State::Failed, State::Lost]
-        .iter()
-        .map(|&state| {
-            (
-                state,
-                hidden.iter().filter(|row| row.state == state).count(),
-            )
-        })
-        .filter(|&(_, count)| count > 0)
-        .map(|(state, count)| format!("{count} {state}"))
+    let count = |state: State| hidden.iter().filter(|row| row.state == state).count();
+    let counts = State::ALL
+        .into_iter()
+        .filter(|&state| count(state) > 0)
+        .map(|state| format!("{} {state}", count(state)))
         .join(", ");
     if !counts.is_empty() {
         notice!("not shown: {counts}; `gq status --all` shows every job");

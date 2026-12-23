@@ -16,7 +16,7 @@ use rustix::{
     io::Errno,
 };
 use signal_hook::{
-    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM, SIGURG},
+    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM, SIGURG, SIGUSR1, SIGUSR2},
     low_level::pipe,
 };
 
@@ -27,13 +27,22 @@ pub enum Wakeup {
     Elapsed,
     /// Another gq process changed the queue.
     Queue,
-    /// SIGHUP, SIGINT, or SIGTERM arrived.
+    /// SIGHUP, SIGINT, SIGTERM, or one from `gq cancel` arrived.
     Stop(i32),
 }
 
-/// SIGHUP/SIGINT/SIGTERM captured into one flag. Process-global: install once.
+/// Sent by `gq cancel`: stop the job.
+pub const CANCEL: i32 = SIGUSR1;
+
+/// Sent by `gq cancel --force`: kill the job.
+pub const KILL: i32 = SIGUSR2;
+
+/// The signals that end a wait or the job, captured into one flag.
+/// Process-global: install once.
 pub struct Signals {
     flag: Arc<AtomicUsize>,
+    /// Set for good once the job was cancelled.
+    cancelled: Arc<AtomicBool>,
     /// Set by SIGURG, which gq processes send each other when a job starts or
     /// ends. By default that signal does nothing, so it can do no harm.
     queue: Arc<AtomicBool>,
@@ -43,8 +52,7 @@ pub struct Signals {
 }
 
 impl Signals {
-    /// Installs handlers for SIGHUP, SIGINT, SIGTERM, SIGURG, and SIGCHLD. The
-    /// last one only wakes up a waiting `gq`.
+    /// Installs the handlers. The one for SIGCHLD only wakes up a waiting gq.
     ///
     /// # Errors
     ///
@@ -57,7 +65,7 @@ impl Signals {
             .context("cannot set up the signal pipe")?;
         // Actions run in the order they are registered: set the flag, then
         // wake up whoever reads it.
-        for signal in [SIGHUP, SIGINT, SIGTERM] {
+        for signal in [SIGHUP, SIGINT, SIGTERM, CANCEL, KILL] {
             let value = usize::try_from(signal)
                 .with_context(|| format!("invalid signal number {signal}"))?;
             signal_hook::flag::register_usize(signal, Arc::clone(&flag), value)
@@ -66,7 +74,12 @@ impl Signals {
         let queue = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(SIGURG, Arc::clone(&queue))
             .context("cannot install handler for SIGURG")?;
-        for signal in [SIGHUP, SIGINT, SIGTERM, SIGURG, SIGCHLD] {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        for signal in [CANCEL, KILL] {
+            signal_hook::flag::register(signal, Arc::clone(&cancelled))
+                .with_context(|| format!("cannot install handler for signal {signal}"))?;
+        }
+        for signal in [SIGHUP, SIGINT, SIGTERM, CANCEL, KILL, SIGURG, SIGCHLD] {
             sender
                 .try_clone()
                 .and_then(|sender| pipe::register(signal, sender))
@@ -74,9 +87,15 @@ impl Signals {
         }
         Ok(Self {
             flag,
+            cancelled,
             queue,
             wakeups,
         })
+    }
+
+    /// Whether `gq cancel` has asked for the end of the job.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     /// Takes and clears the pending signal, if any.
@@ -85,8 +104,8 @@ impl Signals {
         i32::try_from(raw).ok().filter(|&signal| signal != 0)
     }
 
-    /// Sleeps for `duration`, returning early on SIGHUP, SIGINT, SIGTERM, or a
-    /// change in the queue.
+    /// Sleeps for `duration`, returning early on a signal that ends the job or
+    /// a change in the queue.
     pub fn sleep(&self, duration: Duration) -> Wakeup {
         let deadline = Instant::now() + duration;
         loop {

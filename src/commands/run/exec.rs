@@ -7,19 +7,24 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::Path,
     process::{Child, Command, ExitStatus},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use rustix::{
-    process::{Pid, Signal, getpgrp, kill_process},
+    process::{Pid, Signal, WaitOptions, getpgrp, getpid, kill_process, set_child_subreaper, wait},
     termios::tcgetpgrp,
 };
-use signal_hook::consts::signal::SIGINT;
+use signal_hook::consts::signal::{SIGINT, SIGTERM};
 
-use super::signals::Signals;
+use super::{
+    signals::{CANCEL, KILL, Signals},
+    stop::{GRACE, ask, stop},
+};
 use crate::{
-    commands::{Exit, add::SUPERVISE},
+    commands::{Exit, add::SUPERVISE, notice},
     options::cli::Execute,
+    process::Process,
     queue::{Job, REFRESH},
 };
 
@@ -41,7 +46,7 @@ const ENOEXEC: i32 = 8;
 ///
 /// An empty command, a spawn failure other than a missing or non-executable
 /// program, or an error from `wait`.
-pub fn run(execute: &Execute, job: &Job, signals: &Signals) -> Result<Exit> {
+pub fn run(execute: &Execute, job: &mut Job, signals: &Signals) -> Result<Exit> {
     let Execute { dir, env, command } = execute;
     let dir = dir.as_deref();
     let mut prepared = prepare(command, dir, env, job.gpus())?;
@@ -57,8 +62,11 @@ pub fn run(execute: &Execute, job: &Job, signals: &Signals) -> Result<Exit> {
         // dead for minutes and miss the last lines of a killed job.
         prepared.env(unbuffered, "1");
     }
+    // Whatever the command leaves behind becomes a child of this process
+    // instead of getting lost.
+    set_child_subreaper(Some(getpid())).context("cannot adopt processes")?;
     match job.spawn(&mut prepared) {
-        Ok(child) => supervise(child, job, signals)
+        Ok(child) => supervise(&child, job, signals)
             .with_context(|| format!("cannot wait for `{}`", command[0])),
         Err(err) => start_failure(&command[0], dir, err),
     }
@@ -96,29 +104,95 @@ fn start_failure(program: &str, dir: Option<&Path>, err: io::Error) -> Result<Ex
 }
 
 /// Forwards signals to the job's command until it ends.
-fn supervise(mut child: Child, job: &Job, signals: &Signals) -> io::Result<Exit> {
+fn supervise(child: &Child, job: &mut Job, signals: &Signals) -> io::Result<Exit> {
     let mut forwarded = None;
+    let mut kill_at: Option<Instant> = None;
     let status = loop {
         // Reap first: this shrinks the signal-vs-exit race window in which a
         // forwarded signal could turn the child's own code into 128+n. It
         // does not eliminate it: a signal can still hit a zombie between this
-        // try_wait and the kill below.
-        if let Some(status) = child.try_wait()? {
+        // call and the kill below.
+        if let Some(status) = reap(child)? {
             break status;
         }
-        if let Some(signal) = signals.take() {
-            note_forwarded(&child, signal, &mut forwarded);
+        match signals.take() {
+            Some(signal @ (CANCEL | KILL)) => {
+                job.cancel();
+                let grace = if signal == KILL {
+                    Duration::ZERO
+                } else {
+                    GRACE
+                };
+                let deadline = Instant::now() + grace;
+                kill_at = Some(kill_at.map_or(deadline, |at| at.min(deadline)));
+                if let Some(command) = Process::of(child) {
+                    // The rest of the job may be needed for a proper end, for
+                    // example to save a checkpoint.
+                    ask(command);
+                }
+                forwarded.get_or_insert(SIGTERM);
+            }
+            Some(signal) => note_forwarded(child, signal, &mut forwarded),
+            None => {}
+        }
+        if kill_at.is_some_and(|at| Instant::now() >= at) {
+            stop(|| relatives(job), Instant::now());
         }
         job.refresh();
-        signals.wait(Some(REFRESH));
+        signals.wait(Some(
+            kill_at.map_or(REFRESH, |at| at.saturating_duration_since(Instant::now())),
+        ));
     };
-
+    if job.is_background() || signals.cancelled() {
+        stop_leftovers(job, kill_at);
+    }
     Ok(forwarded.map_or_else(|| exit_from_status(status), signal_exit))
+}
+
+/// Collects ended children until the command is among them.
+fn reap(command: &Child) -> io::Result<Option<ExitStatus>> {
+    while let Some((pid, status)) = wait(WaitOptions::NOHANG)? {
+        if pid == Pid::from_child(command) {
+            return Ok(Some(ExitStatus::from_raw(status.as_raw())));
+        }
+    }
+    Ok(None)
+}
+
+/// Ends what the command has left behind. It would keep the cards busy, and
+/// nobody is there to notice.
+fn stop_leftovers(job: &Job, kill_at: Option<Instant>) {
+    let left = || {
+        // Nobody else collects the status of an adopted child.
+        while matches!(wait(WaitOptions::NOHANG), Ok(Some(_))) {}
+        relatives(job)
+    };
+    let count = left().len();
+    if count == 0 {
+        return;
+    }
+    if !job.is_cancelled() {
+        notice!("stopping processes that the command left behind ({count})");
+    }
+    if !stop(left, kill_at.unwrap_or_else(|| Instant::now() + GRACE)) {
+        log::warn!("cannot stop all processes of the job");
+    }
+}
+
+/// The processes of `job` other than this one. A job can add others to the
+/// queue; those are on their own.
+fn relatives(job: &Job) -> Vec<Process> {
+    let others = job.queue().background_jobs(job.id());
+    Process::current().map_or_else(Vec::new, |this| this.descendants(&others))
 }
 
 /// Maps a signalled process to the conventional 128+signal exit status.
 #[must_use]
 pub fn signal_exit(signal: i32) -> Exit {
+    let signal = match signal {
+        CANCEL | KILL => SIGTERM,
+        signal => signal,
+    };
     Exit::code(u8::try_from(signal).map_or(1, |signal| signal.saturating_add(128)))
 }
 
@@ -201,8 +275,6 @@ mod tests {
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
-
-    use signal_hook::consts::signal::SIGTERM;
 
     use super::*;
 
@@ -307,5 +379,6 @@ mod tests {
     fn signal_exit_adds_128() {
         assert_eq!(signal_exit(SIGTERM), Exit::code(143));
         assert_eq!(signal_exit(SIGINT), Exit::code(130));
+        assert_eq!(signal_exit(CANCEL), Exit::code(143));
     }
 }

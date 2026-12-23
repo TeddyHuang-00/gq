@@ -1,4 +1,5 @@
 pub mod add;
+pub mod cancel;
 pub mod list;
 pub mod logs;
 pub mod run;

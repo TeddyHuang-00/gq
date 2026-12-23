@@ -3,6 +3,7 @@
 pub(super) mod exec;
 mod selection;
 pub(super) mod signals;
+pub(super) mod stop;
 pub(super) mod turn;
 
 use std::env;
@@ -14,7 +15,7 @@ use self::{
     signals::Signals,
     turn::{Otherwise, Turn},
 };
-use super::{Exit, USAGE_ERROR};
+use super::{Exit, USAGE_ERROR, notice};
 use crate::{
     options::{
         cli::{Request, Run},
@@ -50,11 +51,16 @@ impl Run {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         let mut job = Queue::open()?.submit(args, false)?;
-        if let Some(exit) = turn.wait(&mut job)? {
-            return Ok(exit);
+        let waited = turn.wait(&mut job)?;
+        let started = waited.is_none();
+        let exit = match waited {
+            Some(exit) => exit,
+            None => exec::run(&request.execute, &mut job, &signals)?,
+        };
+        if signals.cancelled() {
+            notice!("job {} was cancelled", job.id());
         }
-        let exit = exec::run(&request.execute, &job, &signals)?;
-        if let Err(error) = job.end(exit.code, exit.reason.clone()) {
+        if started && let Err(error) = job.end(exit.code, exit.reason.clone()) {
             // The command ran, so its exit code matters more.
             log::warn!("{error:#}");
         }
