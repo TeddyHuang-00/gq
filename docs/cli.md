@@ -15,6 +15,7 @@ flowchart TD
     GQ --> STATUS["gq status [OPTIONS] [JOB]..."]
     GQ --> LOG["gq log [OPTIONS] [JOB]"]
     GQ --> CANCEL["gq cancel [OPTIONS] JOB..."]
+    GQ --> WAIT["gq wait [JOB]..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -133,6 +134,17 @@ It exits 0, also if a job had ended already, and 1 if a job does not exist or ca
 | ------------- | ------- | ------------------------------------------------------------- |
 | `-a, --all`   | off     | Cancel every job of yours. Conflicts with `JOB`.              |
 | `-f, --force` | off     | Kill running commands at once instead of asking them to stop. |
+
+## gq wait
+
+```text
+gq wait [JOB]...
+```
+
+`gq wait` returns when the jobs have ended, and tells how each of them did.
+Without `JOB`, it waits for all jobs of yours that wait or run at that moment.
+It exits with the code of the first job that failed, or 0 if none did.
+If nobody knows the code of a job, because it was killed with its `gq` process or gave up in the queue as a `gq run`, that code is 1.
 
 ## gq list
 

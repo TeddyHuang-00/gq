@@ -86,6 +86,7 @@ fn dispatch(args: &options::cli::Cli) -> Result<commands::Exit> {
         Some(Commands::Status(command)) => command.execute(),
         Some(Commands::Log(command)) => command.execute(),
         Some(Commands::Cancel(command)) => command.execute(),
+        Some(Commands::Wait(command)) => command.execute(),
         Some(Commands::List(command)) => command.execute(),
         Some(Commands::Topo(command)) => command.execute(),
     }

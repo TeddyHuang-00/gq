@@ -80,9 +80,8 @@ struct Row {
 }
 
 impl Row {
-    fn new(entry: Entry, reasons: &BTreeMap<u32, String>) -> Self {
+    fn new(entry: &Entry, reasons: &BTreeMap<u32, String>) -> Self {
         let Entry { record, state, log } = entry;
-        let command = record.command();
         let note = match state {
             State::Waiting if record.gq.is_stopped() => Some("suspended".to_owned()),
             State::Waiting => reasons.get(&record.id).cloned(),
@@ -93,21 +92,19 @@ impl Row {
             State::Lost => Some("killed together with gq, or the host went down".to_owned()),
             _ => None,
         };
-        let (ended, exit_code, problem) = record.ended.map_or((None, None, None), |ending| {
-            (Some(ending.at), Some(ending.code), ending.note)
-        });
+        let ended = record.ended.as_ref();
         Self {
             id: record.id,
-            state,
-            gpus: record.gpus.unwrap_or_default(),
-            exit_code,
-            note: note.or(problem),
+            state: *state,
+            gpus: record.gpus.clone().unwrap_or_default(),
+            exit_code: ended.map(|ending| ending.code),
+            note: note.or_else(|| ended?.note.clone()),
             submitted: record.submitted,
             started: record.started,
-            ended,
-            command,
-            directory: record.dir,
-            log,
+            ended: ended.map(|ending| ending.at),
+            command: record.command(),
+            directory: record.dir.clone(),
+            log: log.clone(),
         }
     }
 
@@ -208,13 +205,28 @@ impl Row {
 }
 
 /// Tells how the job in `entry` is doing.
-pub fn sentence(queue: &Queue, entry: Entry) -> String {
-    let rows = describe(queue, vec![entry]);
+pub fn sentence(queue: &Queue, entry: &Entry) -> String {
+    let rows = describe(queue, std::slice::from_ref(entry));
     rows.first().map_or_else(String::new, Row::sentence)
 }
 
+/// Takes the jobs that have ended out of `jobs`, and tells how each one did. A
+/// run that never started its command leaves nothing to look at.
+pub fn take_ended(queue: &Queue, jobs: &mut Vec<u32>) -> Vec<Option<Entry>> {
+    jobs.extract_if(.., |&mut id| !queue.is_alive(id))
+        .map(|id| {
+            let entry = queue.get(id).ok().flatten();
+            match &entry {
+                Some(entry) => notice!("{}", Row::new(entry, &BTreeMap::new()).sentence()),
+                None => notice!("job {id} has left the queue"),
+            }
+            entry
+        })
+        .collect()
+}
+
 /// Describes `entries`. This takes a look at the cards if one of them waits.
-fn describe(queue: &Queue, entries: Vec<Entry>) -> Vec<Row> {
+fn describe(queue: &Queue, entries: &[Entry]) -> Vec<Row> {
     let mut outlook = Outlook::default();
     if entries.iter().any(|entry| entry.state == State::Waiting) {
         outlook = AllUsage::query(1)
@@ -227,9 +239,9 @@ fn describe(queue: &Queue, entries: Vec<Entry>) -> Vec<Row> {
     rows(entries, &outlook)
 }
 
-fn rows(entries: Vec<Entry>, outlook: &Outlook) -> Vec<Row> {
+fn rows(entries: &[Entry], outlook: &Outlook) -> Vec<Row> {
     entries
-        .into_iter()
+        .iter()
         .map(|entry| Row::new(entry, &outlook.reasons))
         .collect()
 }
@@ -242,7 +254,7 @@ impl Status {
         } else {
             queue.select(&self.jobs)?
         };
-        let rows = describe(&queue, entries);
+        let rows = describe(&queue, &entries);
         match self.format {
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
             OutputMode::Csv => {
@@ -281,7 +293,7 @@ pub fn overview() -> Result<Exit> {
         }
         Err(_) => Outlook::default(),
     };
-    let rows = rows(queue.all()?, &outlook);
+    let rows = rows(&queue.all()?, &outlook);
     if rows.is_empty() {
         notice!("there are no jobs; `gq --help` shows what gq can do");
     } else {

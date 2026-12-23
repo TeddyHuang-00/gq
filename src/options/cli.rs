@@ -161,6 +161,17 @@ pub struct Cancel {
     pub force: bool,
 }
 
+/// Waits until jobs have ended
+///
+/// Exits with the code of the first job that failed, or 0 if none did.
+#[derive(Args, Debug)]
+pub struct Wait {
+    /// The jobs to wait for, for example `3,5-7`; by default all that wait or
+    /// run now
+    #[arg(value_name = "JOB", value_parser = range::parse, value_delimiter = ',')]
+    pub jobs: Vec<Range<usize>>,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -203,6 +214,7 @@ pub enum Commands {
     Log(Log),
     #[command(visible_alias = "kill")]
     Cancel(Cancel),
+    Wait(Wait),
     List(List),
     Topo(Topology),
 }

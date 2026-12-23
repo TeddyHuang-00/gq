@@ -5,6 +5,7 @@ pub mod logs;
 pub mod run;
 pub mod status;
 pub mod topo;
+pub mod wait;
 
 mod filtering;
 

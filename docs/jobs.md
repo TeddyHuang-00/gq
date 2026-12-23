@@ -66,6 +66,15 @@ The same happens to processes that are left when a command ends by itself, as af
 A background job is over when its command is, so do not use `gq add` to start a server that puts itself into the background.
 Jobs that a job has added are not affected.
 
+## Wait for jobs
+
+```sh
+gq wait && python summarize.py
+```
+
+`gq wait` returns once all jobs have ended, or the given ones, as in `gq wait 9 11-13`.
+It fails if one of them failed.
+
 ## What keeps a job going
 
 There is no daemon.

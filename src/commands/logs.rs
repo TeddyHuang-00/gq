@@ -41,7 +41,7 @@ impl Log {
             follow(&queue, id, &mut log)
         } else {
             if entry.state == State::Waiting {
-                notice!("{}", status::sentence(&queue, entry));
+                notice!("{}", status::sentence(&queue, &entry));
             }
             io::copy(&mut log, &mut stdout()).and_then(|_| stdout().flush())
         };
@@ -70,7 +70,7 @@ impl Log {
 /// Prints what is in `log` and what the job `id` adds to it until it ends.
 fn follow(queue: &Queue, id: u32, log: &mut File) -> io::Result<()> {
     let describe = || match queue.get(id) {
-        Ok(Some(entry)) => notice!("{}", status::sentence(queue, entry)),
+        Ok(Some(entry)) => notice!("{}", status::sentence(queue, &entry)),
         _ => notice!("job {id} is gone"),
     };
     let start = Instant::now();

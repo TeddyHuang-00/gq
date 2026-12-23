@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     options::cli::Cancel,
-    queue::{Entry, Queue, State},
+    queue::{Queue, State},
 };
 
 /// How often to look whether the jobs have ended.
@@ -41,7 +41,7 @@ impl Cancel {
             .partition(|entry| matches!(entry.state, State::Waiting | State::Running));
         if !self.all {
             for entry in ended {
-                notice!("{}", status::sentence(&queue, entry));
+                notice!("{}", status::sentence(&queue, &entry));
             }
         } else if active.is_empty() {
             notice!("there is nothing to cancel");
@@ -62,7 +62,8 @@ impl Cancel {
                 stop_orphan(&queue, entry.record.id, grace);
             }
         }
-        Ok(wait(&queue, active, grace))
+        let ids = active.iter().map(|entry| entry.record.id).collect();
+        Ok(wait(&queue, ids, grace))
     }
 }
 
@@ -80,38 +81,32 @@ fn stop_orphan(queue: &Queue, id: u32, grace: Duration) {
 }
 
 /// Waits until `jobs` have ended.
-fn wait(queue: &Queue, mut jobs: Vec<Entry>, grace: Duration) -> Exit {
+fn wait(queue: &Queue, mut jobs: Vec<u32>, grace: Duration) -> Exit {
     let start = Instant::now();
     let mut told = false;
     loop {
-        jobs.retain(|job| {
-            let id = job.record.id;
-            let alive = queue.is_alive(id);
-            if !alive {
-                match queue.get(id) {
-                    Ok(Some(entry)) => notice!("{}", status::sentence(queue, entry)),
-                    // A `gq run` that never started its command.
-                    _ => notice!("job {id} was cancelled"),
-                }
-            }
-            alive
-        });
+        status::take_ended(queue, &mut jobs);
         if jobs.is_empty() {
             return Exit::OK;
         }
-        let ids = || jobs.iter().map(|job| job.record.id).join(",");
         if start.elapsed() >= grace + LAST {
-            return Exit::because(1, format!("still running: {}", ids()));
+            return Exit::because(1, format!("cannot stop {}", name(&jobs)));
         }
         if !told && start.elapsed() >= PATIENCE && !grace.is_zero() {
             told = true;
-            let ids = ids();
-            let plural = if jobs.len() == 1 { "" } else { "s" };
             notice!(
-                "job{plural} {ids} may take {}s to stop; `gq cancel --force {ids}` does not wait",
-                grace.as_secs()
+                "{} may take {}s to stop; `gq cancel --force {}` does not wait",
+                name(&jobs),
+                grace.as_secs(),
+                jobs.iter().join(",")
             );
         }
         thread::sleep(INTERVAL);
     }
+}
+
+/// Names jobs in a sentence: `job 3` or `jobs 3,5`.
+fn name(jobs: &[u32]) -> String {
+    let plural = if jobs.len() == 1 { "" } else { "s" };
+    format!("job{plural} {}", jobs.iter().join(","))
 }
