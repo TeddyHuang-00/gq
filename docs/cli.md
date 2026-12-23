@@ -43,7 +43,7 @@ gq run [OPTIONS] [COMMAND]...
 | `--probe-count <COUNT>`        | 1                 | Number of samples per probe round, one second apart. Alias: `--probe-cnt`.                                                   |
 | `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                   |
 | `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                     |
-| `--poll <SECONDS>`             | 60                | Interval between probe rounds.                                                                                               |
+| `--poll <SECONDS>`             | 10                | Longest interval between probe rounds.                                                                                       |
 | `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                              |
 | `--no-wait`                    | off               | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`. Alias: `--no-waiting`. |
 | `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                          |
@@ -138,7 +138,7 @@ Logs are written to stderr with timestamps and levels.
 Data and decisions are written to stdout.
 
 - Default level is Warn: warnings and errors only, such as degraded or contradictory requests, probe failures, and candidate shortfalls.
-- `-v` enables Info: idle thresholds, wait reasons, starting cards, and the effective candidate scope when `--include` or `--exclude` is set.
+- `-v` enables Info: idle thresholds, changed wait reasons, starting cards, and the effective candidate scope when `--include` or `--exclude` is set.
 - `-vv` enables Debug: excluded indices, the unfiltered `N/N` candidate count, per-GPU idle decisions with the computed threshold and app counts, selection ranking and topology target tuples, and the next probe delay with the remaining timeout.
 - `-vvv` enables Trace, including full `nvidia-smi` output.
   Further repeats stay at Trace.
@@ -146,7 +146,8 @@ Data and decisions are written to stdout.
 - `RUST_LOG` can override the level unless `-q` is used.
 - Color is used only when stderr is a terminal and `NO_COLOR` is unset.
 
-Repeated wait rounds keep the same state at Debug; Info is reserved for the first wait and for changes in the reason.
+A run that has to wait prints one `gq: ...` line when it is queued and one when it starts; `-q` hides them.
+Repeated wait rounds keep the same state at Debug; Info is reserved for changes in the reason.
 A `--probe-count` above 60 warns once about the cost of sampling; a count whose one-second intervals cannot fit in `--timeout` also warns once, naming `--timeout` or `--probe-count` as the fix.
 Unhandled errors print `Error: ...` to stderr unless `--quiet` is set.
 

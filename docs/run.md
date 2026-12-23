@@ -20,7 +20,7 @@ flowchart TD
     I -->|no| J{"Dry-run or no-wait?"}
     J -->|dry-run| K["Exit 1 with the probe error"]
     J -->|no-wait| L["Warn and exit 75"]
-    J -->|neither| M["Warn, sleep for the poll interval, retry"]
+    J -->|neither| M["Warn, sleep until the queue changes or the poll interval ends, retry"]
     M --> F
     I -->|yes| N["Apply include and exclude filters"]
     N --> O{"Enough candidates?"}
@@ -28,7 +28,7 @@ flowchart TD
     O -->|no, later probe| Q["Warn and wait for the next round"]
     Q --> M
     O -->|yes| R["Apply idle memory, utilization, and app predicate"]
-    R --> R1["Drop cards reserved for other jobs"]
+    R --> R1["Drop cards that are reserved, or usable by a job ahead"]
     R1 --> S["Select cards with the configured strategy"]
     S --> T{"Selection found?"}
     T -->|no| U{"Dry-run or no-wait?"}
@@ -98,12 +98,14 @@ A failing or malformed app query is handled like any other probe failure.
 
 The timeout is a wall-clock budget that starts before the optional topology query.
 It bounds the topology query, every `nvidia-smi` call, and the sleep between probe rounds.
-The sleep is the poll interval capped by the remaining budget, and it is interrupted by a signal.
+The sleep starts at one second and doubles up to the poll interval, capped by the remaining budget.
+It ends early on a signal, and when another `gq` job starts or ends, which also resets it to one second.
+So a freed card is taken within moments, whatever the poll interval is.
 The timeout does not limit how long the selected command runs once it has started.
 
 | Flag                | Default | Behavior                                                                                              |
 | ------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `--poll SECONDS`    | 60      | Interval between probe rounds.                                                                        |
+| `--poll SECONDS`    | 10      | Longest interval between probe rounds.                                                                |
 | `--timeout SECONDS` | 0       | Exit 75 after this many seconds of waiting. Zero waits forever.                                       |
 | `--no-wait`         | off     | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`. |
 | `--dry-run`         | off     | Make one selection attempt, print the decision, and exit without running a command.                   |
@@ -111,13 +113,24 @@ The timeout does not limit how long the selected command runs once it has starte
 `--no-wait` still reports an impossible request as 64, because candidate validation happens before idleness is considered.
 If the one round succeeds but no idle group is available, or the probe itself fails, it exits 75.
 
-Idle and candidate wait states are deduplicated: the first occurrence and every change log at Info, repeated rounds with the same state log at Debug, and a candidate shortfall after the first successful probe logs at Warn.
+A run that has to wait says so once, and again when it starts:
+
+```text
+gq: job 12 is queued: needs 2 of 4 GPUs, 1 free (2 reserved, 1 in use)
+gq: job 12 starts on GPUs 0,1 after 5m 12s
+```
+
+"Reserved" cards belong to running `gq` jobs, "kept" cards to jobs ahead in the queue, and cards "in use" fail the filters.
+`--quiet` hides both lines.
+A run that starts at once prints nothing.
+
+When the reason for waiting changes, it logs at Info; repeated rounds with the same reason log at Debug, and a candidate shortfall after the first successful probe logs at Warn.
 A probe failure is a separate event and warns on every round, so a flaky probe stays visible.
 Each Debug round also reports the next probe delay and the remaining timeout budget with one decimal, so a long wait is traceable without repeating the same Info line every poll.
 Info requires `-v` and Debug requires `-vv`; the default Warn level only shows warnings and errors.
 
-When `--strategy topology-aware` misses because the best-connected group is busy, the Info or `--no-wait` warning names the topology target mismatch instead of reporting an idle shortage, and suggests `--strategy first` or waiting for a compatible group.
-`--dry-run` keeps its stdout line `no GPUs match the current constraints` and explains the mismatch on stderr.
+When `--strategy topology-aware` misses because the best-connected group is busy, the reason names the topology target mismatch and suggests `--strategy first`.
+`--dry-run` keeps its stdout line `no GPUs match the current constraints` and explains the reason on stderr with `-v`.
 
 `--dry-run` is a single-shot mode.
 It makes one probe and selection attempt, ignores `--poll`, and does not retry between rounds.
@@ -128,7 +141,7 @@ A probe or topology failure exits 1, and an expired timeout exits 75.
 
 ## Probe failures and candidate shrink
 
-When waiting normally, a failed probe logs a warning and retries after the poll interval.
+When waiting normally, a failed probe logs a warning and retries after the next pause.
 The timeout continues to apply.
 With `--no-wait`, a probe failure exits 75; with `--dry-run`, it exits 1.
 
@@ -140,6 +153,20 @@ After the first successful probe, the same candidate shortfall is not treated as
 `gq` logs a warning and waits for the next round, because the set of present cards can change between probes.
 It does not reduce `-k` automatically.
 If a probe reports no cards at all, `gq` exits 1 because there is nothing to wait for.
+
+## Order
+
+Runs that wait form a queue, first come first served.
+A later run may start first, but only on cards that no run ahead of it can use right now:
+
+- A run that needs four cards keeps the ones that become idle until it has four. Later small runs cannot starve it.
+- A run that waits for one particular card, as with `-i 0`, keeps no other card from anyone.
+- `--no-wait` and `--dry-run` respect the queue too. They do not take a card that a waiting run is about to get.
+
+Nobody waits for a run that is suspended with Ctrl-Z or killed.
+
+Behind a waiting run with the same filters nothing can be left over, so such a run does not probe the cards until it is its turn.
+However long the queue of similar runs is, only the first one calls `nvidia-smi`.
 
 ## Reservation
 

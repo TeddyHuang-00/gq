@@ -196,7 +196,7 @@ fn topology_target_mismatch_is_explained() -> Result<()> {
     assert!(stderr.contains("topology target"), "stderr: {stderr}");
     assert!(stderr.contains("--strategy first"), "stderr: {stderr}");
     assert!(
-        !stderr.contains("candidate GPUs idle; need 2"),
+        stderr.contains("needs 2 of 4 GPUs, 2 free (2 in use)"),
         "stderr: {stderr}"
     );
 

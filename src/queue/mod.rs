@@ -7,9 +7,9 @@
 
 mod lock;
 mod paths;
+mod plan;
 
 use std::{
-    collections::BTreeMap,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -18,18 +18,79 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use rustix::io::{FdFlags, fcntl_setfd};
+use clap::Parser;
+use rustix::{
+    io::{FdFlags, fcntl_setfd},
+    process::Signal,
+};
 use serde::{Deserialize, Serialize};
+
+pub use self::plan::{Claim, Claims, Links, Shortage, claim, decide};
+use crate::{
+    options::cli::{Cli, Commands, SelectWaitAndExecute as Request},
+    process::Process,
+};
 
 /// What other gq processes need to know about a job.
 #[derive(Debug, Deserialize, Serialize)]
 struct Record {
     id: u32,
-    /// Cards reserved for the job.
-    gpus: Vec<usize>,
+    /// The arguments of the gq command that made the job. They say what it
+    /// asks for, so there is no second format to keep in step with the options.
+    args: Vec<String>,
+    /// The gq process that looks after the job.
+    gq: Process,
+    /// Cards reserved for the job, once it runs.
+    gpus: Option<Vec<usize>>,
+}
+
+impl Record {
+    /// What the job asks for, unless another version of gq wrote the record.
+    fn request(&self) -> Option<Request> {
+        let program = std::iter::once("gq");
+        let cli = Cli::try_parse_from(program.chain(self.args.iter().map(String::as_str)));
+        let Ok(Commands::Run(request)) = cli.map(|cli| cli.command) else {
+            log::debug!("cannot tell what job {} asks for", self.id);
+            return None;
+        };
+        Some(request)
+    }
+}
+
+/// The jobs that are alive, at one moment.
+pub struct Jobs {
+    /// Cards reserved for running jobs.
+    pub reserved: Claims,
+    /// Jobs that wait for cards, first come first.
+    pub waiting: Vec<Waiting>,
+}
+
+/// A job that waits for cards.
+pub struct Waiting {
+    pub id: u32,
+    pub request: Request,
+    gq: Process,
+}
+
+impl Jobs {
+    /// The jobs that wait ahead of the job `id`.
+    pub fn ahead_of(&self, id: u32) -> &[Waiting] {
+        let position = self.waiting.iter().position(|job| job.id == id);
+        &self.waiting[..position.unwrap_or(self.waiting.len())]
+    }
+}
+
+/// The last of the jobs `ahead` that leaves nothing for `request`.
+pub fn blocker(ahead: &[Waiting], request: &Request) -> Option<u32> {
+    ahead
+        .iter()
+        .rev()
+        .find(|job| plan::blocks(&job.request, request))
+        .map(|job| job.id)
 }
 
 /// The jobs of this user on this host.
+#[derive(Clone)]
 pub struct Queue {
     state: PathBuf,
     locks: PathBuf,
@@ -54,6 +115,34 @@ impl Queue {
         Ok(queue)
     }
 
+    /// Adds a job that waits for cards.
+    ///
+    /// `args` are the arguments of the gq command that asked for it.
+    pub fn submit(&self, args: Vec<String>) -> Result<Job> {
+        let gq = Process::current().context("cannot read /proc")?;
+        let locked = self.lock()?;
+        for record in self.records()? {
+            if !self.is_alive(record.id) {
+                log::debug!("job {} is gone; forgetting it", record.id);
+                remove(&self.record_path(record.id));
+            }
+        }
+        let id = locked.next_id()?;
+        // Take the lock first: a record without one belongs to a dead job.
+        let job = Job {
+            queue: self.clone(),
+            lock: lock::acquire(&self.lock_path(id))?,
+            record: Record {
+                id,
+                args,
+                gq,
+                gpus: None,
+            },
+        };
+        job.save()?;
+        Ok(job)
+    }
+
     /// Keeps every other gq process from reserving cards until the result is
     /// dropped. Hold it only for a moment, never while probing the cards.
     pub fn lock(&self) -> Result<Locked<'_>> {
@@ -63,15 +152,59 @@ impl Queue {
         })
     }
 
-    /// The reserved cards, each with the job that holds it.
-    pub fn reserved(&self) -> Result<BTreeMap<usize, u32>> {
-        let mut reserved = BTreeMap::new();
+    /// The jobs that are alive now.
+    pub fn jobs(&self) -> Result<Jobs> {
+        let mut jobs = Jobs {
+            reserved: Claims::new(),
+            waiting: Vec::new(),
+        };
         for record in self.records()? {
-            if self.is_alive(record.id) {
-                reserved.extend(record.gpus.iter().map(|&card| (card, record.id)));
+            let id = record.id;
+            if !self.is_alive(id) {
+                continue;
+            }
+            if let Some(cards) = &record.gpus {
+                jobs.reserved
+                    .extend(cards.iter().map(|&card| (card, Claim::Running(id))));
+            } else if !record.gq.is_stopped()
+                // A suspended job cannot take its turn, so nobody waits for it.
+                && let Some(request) = record.request()
+            {
+                jobs.waiting.push(Waiting {
+                    id,
+                    request,
+                    gq: record.gq,
+                });
             }
         }
-        Ok(reserved)
+        jobs.waiting.sort_unstable_by_key(|job| job.id);
+        Ok(jobs)
+    }
+
+    /// Whether the job `id` still waits for cards.
+    pub fn is_waiting(&self, id: u32) -> bool {
+        self.is_alive(id)
+            && fs::read_to_string(self.record_path(id))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Record>(&text).ok())
+                .is_some_and(|record| record.gpus.is_none() && !record.gq.is_stopped())
+    }
+
+    /// Tells the waiting jobs that may be able to start to look again.
+    pub fn wake(&self) {
+        let jobs = match self.jobs() {
+            Ok(jobs) => jobs,
+            Err(err) => {
+                // They also look by themselves now and then.
+                log::debug!("cannot wake up waiting jobs: {err:#}");
+                return;
+            }
+        };
+        for (position, job) in jobs.waiting.iter().enumerate() {
+            if blocker(&jobs.waiting[..position], &job.request).is_none() {
+                job.gq.signal(Signal::URG);
+            }
+        }
     }
 
     /// All records, including those left behind by killed jobs.
@@ -130,28 +263,13 @@ pub struct Locked<'queue> {
 }
 
 impl Locked<'_> {
-    /// Reserves `gpus` until the returned job is dropped.
-    pub fn reserve(&self, gpus: &[usize]) -> Result<Job> {
-        for record in self.queue.records()? {
-            if !self.queue.is_alive(record.id) {
-                log::debug!("job {} is gone; forgetting it", record.id);
-                remove(&self.queue.record_path(record.id));
-            }
-        }
-        let id = self.next_id()?;
-        // Take the lock first: a record without one belongs to a dead job.
-        let lock_path = self.queue.lock_path(id);
-        let job = Job {
-            record: Record {
-                id,
-                gpus: gpus.to_vec(),
-            },
-            path: self.queue.record_path(id),
-            lock: lock::acquire(&lock_path)?,
-            lock_path,
-        };
-        write(&job.path, &serde_json::to_string(&job.record)?)?;
-        Ok(job)
+    /// Reserves `gpus` for `job` until it ends, and lets the next one decide.
+    pub fn start(self, job: &mut Job, gpus: Vec<usize>) -> Result<()> {
+        job.record.gpus = Some(gpus);
+        job.save()?;
+        drop(self);
+        job.queue.wake();
+        Ok(())
     }
 
     /// Returns an unused id. Ids only grow, so none ever names two jobs.
@@ -174,18 +292,32 @@ impl Locked<'_> {
     }
 }
 
-/// A job of this process. Dropping it ends its reservation.
+/// A job of this process. Dropping it takes it out of the queue.
 pub struct Job {
+    queue: Queue,
     record: Record,
-    path: PathBuf,
     lock: File,
-    lock_path: PathBuf,
 }
 
 impl Job {
-    /// Cards reserved for the job.
+    pub const fn id(&self) -> u32 {
+        self.record.id
+    }
+
+    /// Cards reserved for the job; none while it waits.
     pub fn gpus(&self) -> &[usize] {
-        &self.record.gpus
+        self.record.gpus.as_deref().unwrap_or_default()
+    }
+
+    pub const fn queue(&self) -> &Queue {
+        &self.queue
+    }
+
+    fn save(&self) -> Result<()> {
+        write(
+            &self.queue.record_path(self.record.id),
+            &serde_json::to_string(&self.record)?,
+        )
     }
 
     /// Starts the job's command with a share in the job's lock. The cards then
@@ -200,18 +332,19 @@ impl Job {
     /// Keeps cleaners of old temporary files away from the lock.
     pub fn refresh(&self) {
         if let Err(err) = self.lock.set_modified(SystemTime::now()) {
-            log::debug!("cannot refresh {}: {err}", self.lock_path.display());
+            log::debug!("cannot refresh the lock of job {}: {err}", self.id());
         }
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        remove(&self.path);
+        remove(&self.queue.record_path(self.id()));
         // Release explicitly: a background process that the command left
         // behind can still hold the inherited lock file open.
         lock::release(&self.lock);
-        remove(&self.lock_path);
+        remove(&self.queue.lock_path(self.id()));
+        self.queue.wake();
     }
 }
 

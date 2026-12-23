@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Output},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -224,6 +224,72 @@ pub fn wait_for_pid(path: &Path, seconds: u64) -> Result<u32> {
 pub fn send(child: &Child, signal: Signal) -> Result<()> {
     kill_process(Pid::from_child(child), signal)
         .with_context(|| format!("cannot send {signal:?} to {}", child.id()))
+}
+
+/// Reports its cards, then keeps them until the test creates the release file.
+/// It also ends with the test, whose directory is removed even on a panic.
+const HOLD: &str = r#"
+    echo "$GQ_CARDS" > "$1.tmp" && mv "$1.tmp" "$1.cards"
+    while [ -e "$1.cards" ] && [ ! -e "$1.release" ]; do sleep 0.02; done
+"#;
+
+/// A `gq run` whose command keeps its cards until the test releases it.
+pub struct Holder {
+    pub child: Child,
+    /// Prefix of the files that belong to this job.
+    files: PathBuf,
+}
+
+impl Holder {
+    /// Starts `gq run <options> -- <command that holds the cards>`.
+    pub fn start(stub: &Path, name: &str, options: &[&str]) -> Result<Self> {
+        let files = stub.with_file_name(name);
+        let child = gq(stub)
+            .arg("run")
+            .args(options)
+            .args(["--", "sh", "-c", HOLD, "sh"])
+            .arg(&files)
+            .stdout(Stdio::null())
+            .stderr(File::create(files.with_extension("stderr"))?)
+            .spawn()
+            .context("cannot spawn gq")?;
+        Ok(Self { child, files })
+    }
+
+    /// The cards of the job, or `None` while it waits.
+    pub fn cards(&self) -> Option<String> {
+        let cards = fs::read_to_string(self.files.with_extension("cards")).ok()?;
+        Some(cards.trim().to_owned())
+    }
+
+    /// Waits until the job runs and returns its cards.
+    pub fn wait_started(&self) -> Result<String> {
+        wait_until(|| self.cards().is_some(), 10)
+            .with_context(|| format!("the job never started: {}", self.messages()))?;
+        self.cards().context("the job lost its cards")
+    }
+
+    /// Waits until gq says that the job is queued.
+    pub fn wait_queued(&self) -> Result<()> {
+        wait_until(|| self.messages().contains("is queued"), 10)
+            .with_context(|| format!("the job was not queued: {}", self.messages()))
+    }
+
+    /// What gq printed to standard error so far.
+    pub fn messages(&self) -> String {
+        fs::read_to_string(self.files.with_extension("stderr")).unwrap_or_default()
+    }
+
+    /// Lets the command end.
+    pub fn release(&self) -> Result<()> {
+        Ok(fs::write(self.files.with_extension("release"), "")?)
+    }
+
+    /// Lets the command end and returns the exit code of `gq run`.
+    pub fn finish(mut self) -> Result<Option<i32>> {
+        self.release()?;
+        Ok(wait_for_exit(&mut self.child, 10)?.code())
+    }
 }
 
 /// The same command in a session of its own, so it has no controlling terminal.

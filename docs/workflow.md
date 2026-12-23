@@ -56,7 +56,7 @@ gq run -k 2 --min-vram 8G --max-util 5 --poll 30 --timeout 3600 -- python train.
 
 - `--min-vram 8G` requires at least 8 GiB free on each selected card. It replaces the default used-memory test of 100 MiB.
 - `--max-util 5` requires utilization at or below 5 percent. The long form is `--max-utilization`.
-- `--poll 30` probes every 30 seconds. The default is 60.
+- `--poll 30` probes at least every 30 seconds. The default is 10.
 - `--timeout 3600` exits 75 after an hour of waiting. The default is 0, which waits forever.
 
 The timeout bounds the wait, not the command.
@@ -86,13 +86,8 @@ done
 wait
 ```
 
-Waiting runs start in no particular order.
-Put a queue such as `pueue` in front when the order matters, with as many slots as there are cards:
-
-```sh
-pueue parallel 8
-pueue add 'gq run -- python train.py --config a.toml'
-```
+They start in the order in which they were started, first come first served.
+[Order](run.md#order) has the details.
 
 Do not treat `--min-vram` or `--max-util` as a lock.
 They observe the cards at probe time and reserve nothing; the [reservation](run.md#reservation) does.
@@ -107,7 +102,7 @@ flowchart LR
 ```
 
 `gq` sits between a job source and the child command.
-The source can be a shell, a Makefile, or a queue such as pueue.
+The source can be a shell, a script, or a Makefile.
 `gq` chooses cards and spawns the child with `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` set to the selected indices in ascending order.
 Standard input, output, error, and the exit status pass through.
 

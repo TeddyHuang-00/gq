@@ -5,10 +5,12 @@ It probes the cards, filters and selects a group, reserves it, sets `CUDA_VISIBL
 
 ![gq demo](https://raw.githubusercontent.com/TeddyHuang-00/gq/refs/heads/main/assets/demo.gif)
 
-## What it is not
+## What it does for you
 
-`gq` is not a queue or scheduler.
-A card belongs to one `gq run` at a time, but waiting runs start in no particular order.
+- **No clashes.** A card belongs to one `gq run` at a time, even while its job is still loading and the card looks idle.
+- **Fair order.** Runs that have to wait start first come, first served, as soon as cards are free.
+- **Nothing to set up.** There is no daemon and no configuration.
+
 See [Typical workflow](docs/workflow.md) for the supported patterns.
 
 ## Install

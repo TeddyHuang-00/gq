@@ -249,6 +249,28 @@ impl AllUsage {
     pub fn iter(&self) -> impl Iterator<Item = (usize, UsageInfo)> + '_ {
         self.cards.iter().map(|(&index, &usage)| (index, usage))
     }
+
+    /// Builds `cards` cards that are in use, except for the `idle` ones.
+    #[cfg(test)]
+    pub fn sample_for_tests(cards: usize, idle: &[usize]) -> Self {
+        let cards = (0..cards)
+            .map(|index| {
+                let used = if idle.contains(&index) { 5.0 } else { 1024.0 };
+                let info = UsageInfo {
+                    memory_total_mib: 49_140.0,
+                    memory_free_mib: 49_140.0 - used,
+                    memory_used_mib: used,
+                    utilization_percent: 0.0,
+                    apps: AppCount::default(),
+                };
+                (index, info)
+            })
+            .collect();
+        Self {
+            cards,
+            uuids: BTreeMap::new(),
+        }
+    }
 }
 
 #[cfg(test)]

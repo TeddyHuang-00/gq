@@ -10,7 +10,7 @@ use crate::units::{
 };
 
 /// Controls which cards are candidates and idle.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, PartialEq)]
 pub struct Filter {
     /// Only include cards in the specified range.
     #[arg(

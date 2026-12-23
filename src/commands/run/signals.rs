@@ -5,7 +5,7 @@ use std::{
     os::unix::net::UnixStream,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -16,21 +16,35 @@ use rustix::{
     io::Errno,
 };
 use signal_hook::{
-    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
+    consts::signal::{SIGCHLD, SIGHUP, SIGINT, SIGTERM, SIGURG},
     low_level::pipe,
 };
+
+/// Why a sleep ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Wakeup {
+    /// The time is over.
+    Elapsed,
+    /// Another gq process changed the queue.
+    Queue,
+    /// SIGHUP, SIGINT, or SIGTERM arrived.
+    Stop(i32),
+}
 
 /// SIGHUP/SIGINT/SIGTERM captured into one flag. Process-global: install once.
 pub struct Signals {
     flag: Arc<AtomicUsize>,
+    /// Set by SIGURG, which gq processes send each other when a job starts or
+    /// ends. By default that signal does nothing, so it can do no harm.
+    queue: Arc<AtomicBool>,
     /// Becomes readable with every handled signal, so one that lands just
     /// before a wait still ends it.
     wakeups: UnixStream,
 }
 
 impl Signals {
-    /// Installs handlers for SIGHUP, SIGINT, SIGTERM, and SIGCHLD. The last one
-    /// only wakes up a waiting `gq`.
+    /// Installs handlers for SIGHUP, SIGINT, SIGTERM, SIGURG, and SIGCHLD. The
+    /// last one only wakes up a waiting `gq`.
     ///
     /// # Errors
     ///
@@ -49,13 +63,20 @@ impl Signals {
             signal_hook::flag::register_usize(signal, Arc::clone(&flag), value)
                 .with_context(|| format!("cannot install handler for signal {signal}"))?;
         }
-        for signal in [SIGHUP, SIGINT, SIGTERM, SIGCHLD] {
+        let queue = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(SIGURG, Arc::clone(&queue))
+            .context("cannot install handler for SIGURG")?;
+        for signal in [SIGHUP, SIGINT, SIGTERM, SIGURG, SIGCHLD] {
             sender
                 .try_clone()
                 .and_then(|sender| pipe::register(signal, sender))
                 .with_context(|| format!("cannot install handler for signal {signal}"))?;
         }
-        Ok(Self { flag, wakeups })
+        Ok(Self {
+            flag,
+            queue,
+            wakeups,
+        })
     }
 
     /// Takes and clears the pending signal, if any.
@@ -64,16 +85,20 @@ impl Signals {
         i32::try_from(raw).ok().filter(|&signal| signal != 0)
     }
 
-    /// Sleeps for `duration`, returning early on SIGHUP, SIGINT, or SIGTERM.
-    pub fn sleep(&self, duration: Duration) -> Option<i32> {
+    /// Sleeps for `duration`, returning early on SIGHUP, SIGINT, SIGTERM, or a
+    /// change in the queue.
+    pub fn sleep(&self, duration: Duration) -> Wakeup {
         let deadline = Instant::now() + duration;
         loop {
             if let Some(signal) = self.take() {
-                return Some(signal);
+                return Wakeup::Stop(signal);
+            }
+            if self.queue.swap(false, Ordering::SeqCst) {
+                return Wakeup::Queue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return None;
+                return Wakeup::Elapsed;
             }
             self.wait(Some(left));
         }
@@ -109,7 +134,7 @@ mod tests {
         // Every probe ends with a SIGCHLD, before and during the sleep.
         Command::new("true").status()?;
         let mut late = Command::new("sleep").arg("0.05").spawn()?;
-        assert_eq!(signals.sleep(Duration::from_millis(200)), None);
+        assert_eq!(signals.sleep(Duration::from_millis(200)), Wakeup::Elapsed);
         assert!(start.elapsed() >= Duration::from_millis(200));
         late.wait()?;
         Ok(())

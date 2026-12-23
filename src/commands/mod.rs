@@ -6,6 +6,18 @@ mod filtering;
 
 use std::process::ExitCode;
 
+/// Tells the user what gq is doing, unless `--quiet` is set.
+///
+/// Unlike a log line, it is shown by default and does not mean trouble.
+macro_rules! notice {
+    ($($message:tt)*) => {
+        if log::log_enabled!(log::Level::Error) {
+            eprintln!("gq: {}", format_args!($($message)*));
+        }
+    };
+}
+use notice;
+
 /// Exit code for a request that cannot be satisfied (usage error).
 pub const USAGE_ERROR: u8 = 64;
 

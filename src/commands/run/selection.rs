@@ -1,6 +1,9 @@
 //! Card selection strategies.
 
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use itertools::Itertools;
 
@@ -10,6 +13,49 @@ use crate::{
 };
 
 impl Select {
+    /// Number of cards to select.
+    pub fn count(&self) -> usize {
+        usize::try_from(self.count).unwrap_or(usize::MAX)
+    }
+
+    /// Whether the links between the cards matter.
+    pub const fn needs_topology(&self) -> bool {
+        // One card has no links to compare.
+        matches!(self.strategy, Strategy::TopologyAware) && self.count > 1
+    }
+
+    /// The `idle` cards that could be part of a selection, once enough of them
+    /// are idle.
+    pub fn usable(
+        &self,
+        candidates: &[(usize, UsageInfo)],
+        idle: &[usize],
+        topology: Option<&Topology>,
+        profile: &LinkProfile,
+    ) -> Vec<usize> {
+        let count = self.count();
+        let topology = topology.filter(|_| self.needs_topology());
+        let Some((topology, target)) = topology.and_then(|topology| {
+            Some((topology, best_score(topology, candidates, count, profile)?))
+        }) else {
+            return idle.to_vec();
+        };
+        let best = candidates
+            .iter()
+            .map(|(index, _)| *index)
+            .combinations(count)
+            .filter(|group| {
+                compare_scores(combination_score(topology, group, profile), target)
+                    == Ordering::Equal
+            })
+            .flatten()
+            .collect::<BTreeSet<_>>();
+        idle.iter()
+            .copied()
+            .filter(|card| best.contains(card))
+            .collect()
+    }
+
     /// Selects card indices for one run.
     ///
     /// `candidates` is the whole candidate set with usage; `idle` is the
@@ -22,7 +68,7 @@ impl Select {
         topology: Option<&Topology>,
         profile: &LinkProfile,
     ) -> Option<Vec<usize>> {
-        let count = usize::try_from(self.count).ok()?;
+        let count = self.count();
         if idle.len() < count {
             return None;
         }
@@ -79,13 +125,7 @@ impl Select {
                     );
                     return None;
                 };
-                let Some(target) = candidates
-                    .iter()
-                    .map(|(index, _)| *index)
-                    .combinations(count)
-                    .map(|combination| combination_score(topology, &combination, profile))
-                    .max_by(|left, right| compare_scores(*left, *right))
-                else {
+                let Some(target) = best_score(topology, candidates, count, profile) else {
                     log::debug!("strategy topology-aware: no candidate group to score");
                     return None;
                 };
@@ -115,6 +155,21 @@ impl Select {
             }
         }
     }
+}
+
+/// The score of the best-connected group of `count` candidates.
+fn best_score(
+    topology: &Topology,
+    candidates: &[(usize, UsageInfo)],
+    count: usize,
+    profile: &LinkProfile,
+) -> Option<(f64, f64)> {
+    candidates
+        .iter()
+        .map(|(index, _)| *index)
+        .combinations(count)
+        .map(|group| combination_score(topology, &group, profile))
+        .max_by(|left, right| compare_scores(*left, *right))
 }
 
 /// Scores a combination by its minimum pairwise link score, then by the sum of

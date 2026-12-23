@@ -12,11 +12,11 @@ use super::{filter::Filter, output::OutputMode, select::Select};
 /// Controls how to obtain the cards
 #[derive(Args, Debug)]
 pub struct Waiting {
-    /// Interval between queries of GPU availability.
+    /// Longest interval between queries of GPU availability.
     #[arg(
         long,
         value_name = "SECONDS",
-        default_value_t = 60,
+        default_value_t = 10,
         value_parser = clap::value_parser!(u64).range(1..=86400)
     )]
     pub poll: u64,
