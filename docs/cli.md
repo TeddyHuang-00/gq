@@ -54,6 +54,7 @@ gq run [OPTIONS] [COMMAND]...
 The command is executed directly, without a shell.
 Use `sh -c '...'` when shell syntax is needed.
 `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are reserved and are set by `gq` on the child.
+`gq` also sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and rejects any other value in `--env`.
 
 Filter semantics are described in [filters.md](filters.md).
 Wait and execution semantics are described in [run.md](run.md).

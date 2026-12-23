@@ -15,6 +15,13 @@ fn invalid_requests_exit_64_before_probing() -> Result<()> {
         vec!["run"],
         vec!["run", "--env", "CUDA_VISIBLE_DEVICES=0", "--", "true"],
         vec!["run", "--env", "GQ_CARDS=0", "--", "true"],
+        vec![
+            "run",
+            "--env",
+            "CUDA_DEVICE_ORDER=FASTEST_FIRST",
+            "--",
+            "true",
+        ],
         vec!["run", "--poll", "0", "--", "true"],
         vec!["run", "--poll", "86401", "--", "true"],
     ] {

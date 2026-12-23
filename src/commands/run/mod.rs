@@ -176,10 +176,17 @@ impl SelectWaitAndExecute {
                 dir.display()
             ));
         }
-        for (key, _) in &self.execute.env {
+        for (key, value) in &self.execute.env {
             if key == "CUDA_VISIBLE_DEVICES" || key == "GQ_CARDS" {
                 return Some(format!(
                     "--env {key} is reserved: gq sets it for the command, remove it"
+                ));
+            }
+            let (order, by_bus_id) = exec::DEVICE_ORDER;
+            if key == order && value != by_bus_id {
+                return Some(format!(
+                    "--env {order}={value} would renumber the selected cards: gq uses \
+                     nvidia-smi's order, {by_bus_id}; remove it"
                 ));
             }
         }

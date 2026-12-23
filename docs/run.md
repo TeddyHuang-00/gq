@@ -49,7 +49,7 @@ The request is checked before the first probe:
 - Without `--dry-run`, a command is required.
 - The command's program name must not be empty.
 - `--dir` must name an existing directory.
-- `--env` must not set `CUDA_VISIBLE_DEVICES` or `GQ_CARDS`, which `gq` sets for the child.
+- `--env` must not set `CUDA_VISIBLE_DEVICES` or `GQ_CARDS`, which `gq` sets for the child, or a `CUDA_DEVICE_ORDER` other than `PCI_BUS_ID`.
 - `--probe-count` sampling should fit in a non-zero `--timeout`; a count that cannot finish logs a warning before probing.
 
 A validation failure is a usage error and exits 64.
@@ -144,6 +144,8 @@ If a probe reports no cards at all, `gq` exits 1 because there is nothing to wai
 
 The command is spawned directly, without a shell.
 `gq` passes any `--env` assignments, changes to `--dir`, and sets `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` to the selected indices in ascending order.
+It also sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+CUDA lists the fastest card first by default, while `nvidia-smi` goes by PCI bus, so on a host with mixed cards the same index could otherwise name a different card than the one that was selected.
 Standard input, output, and error are inherited by the child.
 
 While the child runs, `gq` waits in short slices and forwards SIGHUP, SIGINT, and SIGTERM.

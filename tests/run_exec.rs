@@ -48,6 +48,7 @@ fn executes_with_reserved_env_and_propagates_exit() -> Result<()> {
     let dir = TempDir::new("exec")?;
     let stub = write_stub(&dir, &[(0, false)], &[])?;
     let output = gq(&stub)
+        .env("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
         .args([
             "run",
             "--no-wait",
@@ -56,12 +57,12 @@ fn executes_with_reserved_env_and_propagates_exit() -> Result<()> {
             "--",
             "sh",
             "-c",
-            r#"printf "%s|%s|%s" "$CUDA_VISIBLE_DEVICES" "$GQ_CARDS" "$FOO"; exit 42"#,
+            r#"printf "%s|%s|%s|%s" "$CUDA_DEVICE_ORDER" "$CUDA_VISIBLE_DEVICES" "$GQ_CARDS" "$FOO"; exit 42"#,
         ])
         .output()?;
 
     assert_eq!(code(&output), 42, "stderr: {}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), "0|0|bar");
+    assert_eq!(text(&output.stdout), "PCI_BUS_ID|0|0|bar");
     Ok(())
 }
 

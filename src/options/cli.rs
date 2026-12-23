@@ -46,7 +46,8 @@ pub struct Execute {
     /// Set an environment variable for the command; repeatable.
     ///
     /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are reserved: gq sets both for
-    /// the command and rejects them here.
+    /// the command and rejects them here. It also sets `CUDA_DEVICE_ORDER` to
+    /// `PCI_BUS_ID`, so that CUDA numbers the cards like `nvidia-smi`.
     #[arg(short = 'e', long, value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// Probe and select once, print the decision, then exit; no command runs.

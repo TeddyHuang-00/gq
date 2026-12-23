@@ -23,6 +23,11 @@ const POLL: Duration = Duration::from_millis(50);
 /// Longest single sleep slice, so a signal is noticed promptly.
 const SLICE: Duration = Duration::from_millis(100);
 
+/// Makes CUDA number the cards the way `nvidia-smi` does. By default CUDA puts
+/// the fastest card first, so on a host with mixed cards the same index can
+/// name a different card.
+pub const DEVICE_ORDER: (&str, &str) = ("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+
 /// ENOEXEC, the same number on every unix platform gq runs on.
 const ENOEXEC: i32 = 8;
 
@@ -75,7 +80,8 @@ impl Signals {
 /// Runs `command` with inherited stdio.
 ///
 /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are always set to the ascending card
-/// list, overriding whatever `env` says.
+/// list, and `CUDA_DEVICE_ORDER` to the order those indices refer to,
+/// overriding whatever `env` says.
 ///
 /// # Errors
 ///
@@ -191,7 +197,8 @@ fn prepare(
         .map(usize::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    cmd.env("CUDA_VISIBLE_DEVICES", &joined)
+    cmd.env(DEVICE_ORDER.0, DEVICE_ORDER.1)
+        .env("CUDA_VISIBLE_DEVICES", &joined)
         .env("GQ_CARDS", &joined);
     Ok(cmd)
 }
@@ -252,6 +259,7 @@ mod tests {
             ("FOO".to_owned(), "bar".to_owned()),
             ("CUDA_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
             ("GQ_CARDS".to_owned(), "9".to_owned()),
+            ("CUDA_DEVICE_ORDER".to_owned(), "FASTEST_FIRST".to_owned()),
         ];
         let cmd = prepare(
             &["prog".to_owned(), "--flag".to_owned()],
@@ -273,6 +281,7 @@ mod tests {
         assert_eq!(value("FOO").as_deref(), Some("bar"));
         assert_eq!(value("CUDA_VISIBLE_DEVICES").as_deref(), Some("3,5"));
         assert_eq!(value("GQ_CARDS").as_deref(), Some("3,5"));
+        assert_eq!(value("CUDA_DEVICE_ORDER").as_deref(), Some("PCI_BUS_ID"));
         Ok(())
     }
 
