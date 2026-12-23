@@ -165,6 +165,9 @@ A later run may start first, but only on cards that no run ahead of it can use r
 
 Nobody waits for a run that is suspended with Ctrl-Z or killed.
 
+A run with `--after 3,5-7` first waits until these jobs have succeeded.
+It keeps no card from anyone until then, and it exits 1 when one of them ends in any other way.
+
 Behind a waiting run with the same filters nothing can be left over, so such a run does not probe the cards until it is its turn.
 However long the queue of similar runs is, only the first one calls `nvidia-smi`.
 

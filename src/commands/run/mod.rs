@@ -50,7 +50,9 @@ impl Run {
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let mut job = Queue::open()?.submit(args, false)?;
+        let queue = Queue::open()?;
+        let after = queue.prerequisites(&request.wait.after)?;
+        let mut job = queue.submit(args, false, after)?;
         let waited = turn.wait(&mut job)?;
         let started = waited.is_none();
         let exit = match waited {
@@ -141,6 +143,12 @@ impl Request {
     }
 }
 
+/// Names jobs in a sentence: `job 3` or `jobs 3,5`.
+pub(super) fn name_jobs(jobs: &[u32]) -> String {
+    let plural = if jobs.len() == 1 { "" } else { "s" };
+    format!("job{plural} {}", jobs.iter().join(","))
+}
+
 /// Formats cards as a comma-separated list.
 fn join_cards(cards: &[usize]) -> String {
     cards.iter().join(",")
@@ -161,5 +169,7 @@ mod tests {
         assert_eq!(join_cards(&[1, 2, 3]), "1,2,3");
         assert_eq!(name_cards(&[1, 2]), "GPUs 1,2");
         assert_eq!(name_cards(&[0]), "GPU 0");
+        assert_eq!(name_jobs(&[3]), "job 3");
+        assert_eq!(name_jobs(&[3, 5]), "jobs 3,5");
     }
 }

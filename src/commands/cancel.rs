@@ -11,7 +11,10 @@ use rustix::process::Signal;
 
 use super::{
     Exit, notice,
-    run::stop::{GRACE, stop},
+    run::{
+        name_jobs,
+        stop::{GRACE, stop},
+    },
     status,
 };
 use crate::{
@@ -90,23 +93,17 @@ fn wait(queue: &Queue, mut jobs: Vec<u32>, grace: Duration) -> Exit {
             return Exit::OK;
         }
         if start.elapsed() >= grace + LAST {
-            return Exit::because(1, format!("cannot stop {}", name(&jobs)));
+            return Exit::because(1, format!("cannot stop {}", name_jobs(&jobs)));
         }
         if !told && start.elapsed() >= PATIENCE && !grace.is_zero() {
             told = true;
             notice!(
                 "{} may take {}s to stop; `gq cancel --force {}` does not wait",
-                name(&jobs),
+                name_jobs(&jobs),
                 grace.as_secs(),
                 jobs.iter().join(",")
             );
         }
         thread::sleep(INTERVAL);
     }
-}
-
-/// Names jobs in a sentence: `job 3` or `jobs 3,5`.
-fn name(jobs: &[u32]) -> String {
-    let plural = if jobs.len() == 1 { "" } else { "s" };
-    format!("job{plural} {}", jobs.iter().join(","))
 }

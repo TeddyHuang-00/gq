@@ -54,7 +54,9 @@ impl Add {
             .map(|arg| arg.into_string().ok())
             .collect::<Option<Vec<_>>>()
             .context("the arguments of a background job must be valid UTF-8")?;
-        let job = Queue::open()?.submit(args, true)?;
+        let queue = Queue::open()?;
+        let after = queue.prerequisites(&self.request.wait.after)?;
+        let job = queue.submit(args, true, after)?;
         let id = job.id();
         detach(job)?;
         if io::stdout().is_terminal() && log::log_enabled!(log::Level::Error) {

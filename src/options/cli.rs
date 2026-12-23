@@ -24,6 +24,16 @@ pub struct Waiting {
     /// Exit with code 75 after this many seconds; 0 waits forever.
     #[arg(long, value_name = "SECONDS", default_value_t = 0)]
     pub timeout: u64,
+    /// Start only once these jobs have succeeded, for example `3,5-7`.
+    ///
+    /// If one of them does not succeed, this job fails without starting.
+    #[arg(
+        long,
+        value_name = "JOB",
+        value_parser = range::parse,
+        value_delimiter = ','
+    )]
+    pub after: Vec<Range<usize>>,
 }
 
 /// Controls the execution of commands
@@ -84,13 +94,13 @@ pub struct Run {
     #[arg(
         long,
         visible_alias = "no-waiting",
-        conflicts_with_all = ["poll", "timeout"],
+        conflicts_with_all = ["poll", "timeout", "after"],
         help_heading = "Waiting for cards"
     )]
     pub no_wait: bool,
 
     /// Probe and select once, print the decision, then exit; no command runs.
-    #[arg(long, help_heading = "Execution")]
+    #[arg(long, conflicts_with = "after", help_heading = "Execution")]
     pub dry_run: bool,
 }
 

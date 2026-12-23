@@ -69,6 +69,11 @@ impl Job {
         self.record.request()
     }
 
+    /// The jobs that have to succeed before this one starts.
+    pub fn after(&self) -> &[u32] {
+        &self.record.after
+    }
+
     /// Whether the job runs in the background, with its output in a log file.
     pub const fn is_background(&self) -> bool {
         self.record.background

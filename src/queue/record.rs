@@ -22,6 +22,8 @@ pub struct Record {
     pub dir: Option<String>,
     /// Whether it was `gq add`, so that the output is in a log file.
     pub background: bool,
+    /// The jobs that have to succeed before this one starts.
+    pub after: Vec<u32>,
     /// The gq process that looks after the job.
     pub gq: Process,
     /// Cards reserved for the job, once it runs.

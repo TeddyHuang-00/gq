@@ -52,6 +52,17 @@ Time is how long a job has been waiting or running, or how long it ran.
 A `gq run` appears in `gq status` too, once it waits or runs.
 `gq` remembers the last 100 of those that ended, and every background job.
 
+## Chain jobs
+
+```sh
+id=$(gq add -- python prepare.py)
+gq add --after "$id" -k 2 -- torchrun --nproc_per_node=2 train.py
+```
+
+The second job starts once the first one has succeeded and it is its turn on the cards.
+If the first one fails, or is cancelled, the second one fails without starting, and so does everything that comes after it.
+`--after` also takes several jobs, as in `--after 3,5-7`.
+
 ## Stop a job
 
 ```sh

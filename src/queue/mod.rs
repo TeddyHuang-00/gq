@@ -12,6 +12,7 @@ mod plan;
 mod record;
 
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, DirEntry, File},
     io,
@@ -40,9 +41,12 @@ pub struct Jobs {
     pub reserved: Claims,
     /// Jobs that wait for cards, first come first.
     pub waiting: Vec<Waiting>,
+    /// Jobs that wait for others to succeed, and which of those have not done
+    /// so yet.
+    pub held: Vec<(Waiting, Vec<u32>)>,
 }
 
-/// A job that waits for cards.
+/// A job that waits.
 pub struct Waiting {
     pub id: u32,
     pub request: Request,
@@ -112,8 +116,9 @@ impl Queue {
 
     /// Adds a job that waits for cards.
     ///
-    /// `args` are the arguments of the gq command that asked for it.
-    pub fn submit(&self, args: Vec<String>, background: bool) -> Result<Job> {
+    /// `args` are the arguments of the gq command that asked for it. The job
+    /// only starts once the jobs `after` have succeeded.
+    pub fn submit(&self, args: Vec<String>, background: bool, after: Vec<u32>) -> Result<Job> {
         let gq = Process::current().context("cannot read /proc")?;
         let dir = env::current_dir().ok();
         let locked = self.lock()?;
@@ -131,6 +136,7 @@ impl Queue {
             args,
             dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
             background,
+            after,
             gq,
             gpus: None,
             submitted: now(),
@@ -168,6 +174,7 @@ impl Queue {
         let mut jobs = Jobs {
             reserved: Claims::new(),
             waiting: Vec::new(),
+            held: Vec::new(),
         };
         for record in self.records()? {
             let id = record.id;
@@ -177,15 +184,23 @@ impl Queue {
             if let Some(cards) = &record.gpus {
                 jobs.reserved
                     .extend(cards.iter().map(|&card| (card, Claim::Running(id))));
-            } else if !record.gq.is_stopped()
-                // A suspended job cannot take its turn, so nobody waits for it.
-                && let Some(request) = record.request()
-            {
-                jobs.waiting.push(Waiting {
-                    id,
-                    request,
-                    gq: record.gq,
-                });
+                continue;
+            }
+            // A suspended job cannot take its turn, so nobody waits for it.
+            if record.gq.is_stopped() {
+                continue;
+            }
+            let Some(request) = record.request() else {
+                continue;
+            };
+            let gq = record.gq;
+            let job = Waiting { id, request, gq };
+            let mut after = record.after;
+            after.retain(|&id| !self.has_succeeded(id));
+            if after.is_empty() {
+                jobs.waiting.push(job);
+            } else {
+                jobs.held.push((job, after));
             }
         }
         jobs.waiting.sort_unstable_by_key(|job| job.id);
@@ -216,6 +231,30 @@ impl Queue {
                 job.wake();
             }
         }
+        for (job, after) in &jobs.held {
+            // It need not wait any longer for one that did not succeed.
+            if !after.iter().all(|&id| self.is_alive(id)) {
+                job.wake();
+            }
+        }
+    }
+
+    /// The jobs in `ranges`, for another one that starts after them.
+    pub fn prerequisites(&self, ranges: &[Range<usize>]) -> Result<Vec<u32>> {
+        let jobs = self.select(ranges).context("cannot start after that")?;
+        for job in &jobs {
+            let hopeful = matches!(job.state, State::Waiting | State::Running | State::Done);
+            ensure!(
+                hopeful,
+                "cannot start after job {}, which did not succeed",
+                job.record.id
+            );
+        }
+        Ok(jobs.iter().map(|job| job.record.id).collect())
+    }
+
+    fn has_succeeded(&self, id: u32) -> bool {
+        matches!(self.get(id), Ok(Some(entry)) if entry.state == State::Done)
     }
 
     /// Every job that gq remembers, by id.
@@ -231,6 +270,9 @@ impl Queue {
 
     /// The jobs in `ranges`, by id.
     pub fn select(&self, ranges: &[Range<usize>]) -> Result<Vec<Entry>> {
+        if ranges.is_empty() {
+            return Ok(Vec::new());
+        }
         let ids = self.all()?;
         let contains = |range: &Range<usize>, entry: &Entry| {
             usize::try_from(entry.record.id).is_ok_and(|id| range.contains(&id))
@@ -349,10 +391,20 @@ impl Queue {
         let mut ids = self.ids("history").unwrap_or_default();
         ids.retain(|&id| !self.log_path(id).exists());
         ids.sort_unstable();
-        let excess = ids.len().saturating_sub(FOREGROUND_HISTORY);
-        for &id in &ids[..excess] {
+        ids.truncate(ids.len().saturating_sub(FOREGROUND_HISTORY));
+        if ids.is_empty() {
+            return;
+        }
+        let needed = self.needed();
+        for id in ids.into_iter().filter(|id| !needed.contains(id)) {
             record::remove(&self.history_path(id));
         }
+    }
+
+    /// The jobs that others wait for. How they ended still matters.
+    fn needed(&self) -> BTreeSet<u32> {
+        let records = self.records().unwrap_or_default().into_iter();
+        records.flat_map(|record| record.after).collect()
     }
 }
 

@@ -38,25 +38,26 @@ subcommand. `RUST_LOG` is honored unless `--quiet` is set.
 gq run [OPTIONS] [COMMAND]...
 ```
 
-| Option                         | Default           | Meaning                                                                                                                      |
-| ------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `-i, --include <A,B-C,...>`    | all cards         | Keep only card indices in the listed inclusive ranges. Conflicts with `--exclude`.                                           |
-| `-x, --exclude <A,B-C,...>`    | none              | Drop card indices in the listed inclusive ranges. Conflicts with `--include`.                                                |
-| `--max-vram <SIZE_OR_PERCENT>` | 100 MiB used      | Require used VRAM to be at most the threshold. Conflicts with `--min-vram`.                                                  |
-| `--min-vram <SIZE_OR_PERCENT>` | unset             | Require free VRAM to be at least the threshold. Conflicts with `--max-vram`.                                                 |
-| `--max-utilization <PERCENT>`  | unset             | Require utilization to be at most the threshold. Alias: `--max-util`.                                                        |
-| `--max-foreign-apps <COUNT>`   | 0                 | Require at most this many apps owned by other users. Apps with unreadable owners count as foreign.                           |
-| `--max-any-apps <COUNT>`       | unset             | Require at most this many apps in total, regardless of owner.                                                                |
-| `--probe-count <COUNT>`        | 1                 | Number of samples per probe round, one second apart. Alias: `--probe-cnt`.                                                   |
-| `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                   |
-| `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                     |
-| `--poll <SECONDS>`             | 10                | Longest interval between probe rounds.                                                                                       |
-| `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                              |
-| `--no-wait`                    | off               | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`. Alias: `--no-waiting`. |
-| `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                          |
-| `-e, --env <KEY=VALUE>`        | none              | Set an environment variable for the child. Repeatable.                                                                       |
-| `--dry-run`                    | off               | Probe and select once, print the decision, and do not run a command.                                                         |
-| `COMMAND...`                   |                   | Program and arguments. Optional only with `--dry-run`.                                                                       |
+| Option                         | Default           | Meaning                                                                                                                                          |
+| ------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-i, --include <A,B-C,...>`    | all cards         | Keep only card indices in the listed inclusive ranges. Conflicts with `--exclude`.                                                               |
+| `-x, --exclude <A,B-C,...>`    | none              | Drop card indices in the listed inclusive ranges. Conflicts with `--include`.                                                                    |
+| `--max-vram <SIZE_OR_PERCENT>` | 100 MiB used      | Require used VRAM to be at most the threshold. Conflicts with `--min-vram`.                                                                      |
+| `--min-vram <SIZE_OR_PERCENT>` | unset             | Require free VRAM to be at least the threshold. Conflicts with `--max-vram`.                                                                     |
+| `--max-utilization <PERCENT>`  | unset             | Require utilization to be at most the threshold. Alias: `--max-util`.                                                                            |
+| `--max-foreign-apps <COUNT>`   | 0                 | Require at most this many apps owned by other users. Apps with unreadable owners count as foreign.                                               |
+| `--max-any-apps <COUNT>`       | unset             | Require at most this many apps in total, regardless of owner.                                                                                    |
+| `--probe-count <COUNT>`        | 1                 | Number of samples per probe round, one second apart. Alias: `--probe-cnt`.                                                                       |
+| `-k, --count <COUNT>`          | 1                 | Number of cards to select.                                                                                                                       |
+| `--strategy <STRATEGY>`        | `first`           | Card ordering: `first`, `min-used`, or `topology-aware`.                                                                                         |
+| `--poll <SECONDS>`             | 10                | Longest interval between probe rounds.                                                                                                           |
+| `--timeout <SECONDS>`          | 0                 | Exit 75 after this many seconds of waiting. Zero waits forever.                                                                                  |
+| `--after <JOB,...>`            | none              | Start only once these jobs have succeeded. Takes ids and inclusive ranges, such as `3,5-7`.                                                      |
+| `--no-wait`                    | off               | Make one probe round and do not wait between rounds. Conflicts with explicit `--poll` or `--timeout`, and with `--after`. Alias: `--no-waiting`. |
+| `--dir <DIRECTORY>`            | current directory | Change directory before running the command. Aliases: `--change-directory`, `--cd`.                                                              |
+| `-e, --env <KEY=VALUE>`        | none              | Set an environment variable for the child. Repeatable.                                                                                           |
+| `--dry-run`                    | off               | Probe and select once, print the decision, and do not run a command. Conflicts with `--after`.                                                   |
+| `COMMAND...`                   |                   | Program and arguments. Optional only with `--dry-run`.                                                                                           |
 
 The command is executed directly, without a shell.
 Use `sh -c '...'` when shell syntax is needed.
@@ -92,14 +93,14 @@ It shows all running jobs, the next 10 that wait, and the last 10 that have ende
 | `-a, --all`             | off      | Show every job.                                                                   |
 | `-f, --format <FORMAT>` | `pretty` | Output format: `pretty`, `json`, or `csv`. The last two always contain every job. |
 
-| State       | Meaning                                                                                             |
-| ----------- | --------------------------------------------------------------------------------------------------- |
-| `waiting`   | The job waits for cards. The reason is computed from the queue and one probe.                       |
-| `running`   | Its command runs.                                                                                   |
-| `done`      | Its command exited with 0.                                                                          |
-| `failed`    | Its command exited with another code, was killed by a signal, or never started, as after a timeout. |
-| `cancelled` | The user ended it with `gq cancel`.                                                                 |
-| `lost`      | It was killed together with its `gq` process, or the host went down. The exit code is unknown.      |
+| State       | Meaning                                                                                                                                              |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waiting`   | The job waits for cards, or for other jobs. The reason is computed from the queue and one probe.                                                     |
+| `running`   | Its command runs.                                                                                                                                    |
+| `done`      | Its command exited with 0.                                                                                                                           |
+| `failed`    | Its command exited with another code, was killed by a signal, or never started, as after a timeout or when a job given to `--after` did not succeed. |
+| `cancelled` | The user ended it with `gq cancel`.                                                                                                                  |
+| `lost`      | It was killed together with its `gq` process, or the host went down. The exit code is unknown.                                                       |
 
 ## gq log
 
@@ -207,16 +208,16 @@ A running child inherits gq's standard input, output, and error.
 
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                                                              |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | Success, including help and version output.                                                                                                                                                          |
-| 1     | Internal or configuration error; probe error in `gq list`, `gq topo`, or `--dry-run`; no cards reported; topology matrix disagrees with the usage probe; working directory disappeared before spawn. |
-| 64    | Usage error, such as an unknown flag, invalid value, impossible filter, or missing command without `--dry-run`.                                                                                      |
-| 75    | Transient failure: no matching idle GPUs in a single round, no idle match in `--dry-run`, timeout expired, or probe failure under `--no-wait`. Retry later.                                          |
-| 126   | Permission denied for the command or working directory, or the file is not a valid executable format.                                                                                                |
-| 127   | Command or its `#!` interpreter was not found.                                                                                                                                                       |
-| 128+n | Terminated by signal `n` (for example 143 is SIGTERM). `gq` also returns this when it forwarded the signal to the child. A run that was cancelled with `gq cancel` returns 143.                      |
-| other | A child exit code not covered above, 0 through 255.                                                                                                                                                  |
+| Code  | Meaning                                                                                                                                                                                                                                        |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Success, including help and version output.                                                                                                                                                                                                    |
+| 1     | Internal or configuration error; probe error in `gq list`, `gq topo`, or `--dry-run`; no cards reported; topology matrix disagrees with the usage probe; working directory disappeared before spawn; a job given to `--after` did not succeed. |
+| 64    | Usage error, such as an unknown flag, invalid value, impossible filter, or missing command without `--dry-run`.                                                                                                                                |
+| 75    | Transient failure: no matching idle GPUs in a single round, no idle match in `--dry-run`, timeout expired, or probe failure under `--no-wait`. Retry later.                                                                                    |
+| 126   | Permission denied for the command or working directory, or the file is not a valid executable format.                                                                                                                                          |
+| 127   | Command or its `#!` interpreter was not found.                                                                                                                                                                                                 |
+| 128+n | Terminated by signal `n` (for example 143 is SIGTERM). `gq` also returns this when it forwarded the signal to the child. A run that was cancelled with `gq cancel` returns 143.                                                                |
+| other | A child exit code not covered above, 0 through 255.                                                                                                                                                                                            |
 
 ## Environment variables
 

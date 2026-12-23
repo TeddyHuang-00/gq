@@ -8,14 +8,14 @@ use std::{
 use anyhow::{Result, bail};
 
 use super::{
-    exec, join_cards, name_cards,
+    exec, join_cards, name_cards, name_jobs,
     signals::{Signals, Wakeup},
 };
 use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
     data::{AllUsage, LinkProfile, Topology},
     options::cli::Request,
-    queue::{Claims, Job, Links, Queue, Shortage, Waiting, blocker, claim, decide},
+    queue::{Claims, Job, Links, Queue, Shortage, State, Waiting, blocker, claim, decide},
     writer::duration,
 };
 
@@ -56,6 +56,8 @@ pub struct Turn<'a> {
     deadline: Option<Instant>,
     /// Known once this request, or one ahead of it, depends on them.
     links: Option<Links>,
+    /// Jobs that have to succeed first, as far as they have not done so yet.
+    after: Vec<u32>,
     /// Whether the request was checked against the present cards.
     checked: bool,
     /// A job ahead that leaves nothing for this one while it waits.
@@ -77,6 +79,7 @@ impl<'a> Turn<'a> {
                 .checked_add(timeout)
                 .filter(|_| request.wait.timeout > 0),
             links: None,
+            after: Vec::new(),
             checked: false,
             blocker: None,
             reason: None,
@@ -89,6 +92,7 @@ impl<'a> Turn<'a> {
         if let Some(exit) = self.query_links()? {
             return Ok(Some(exit));
         }
+        self.after = job.after().to_vec();
         let mut announced = false;
         let mut pause = FIRST_PAUSE;
         loop {
@@ -188,6 +192,9 @@ impl<'a> Turn<'a> {
     /// Looks at the queue and the cards once, and reserves cards if possible.
     fn look(&mut self, job: &mut Job) -> Result<Look> {
         let queue = job.queue().clone();
+        if let Some(look) = self.look_at_dependencies(&queue)? {
+            return Ok(look);
+        }
         if self.checked {
             self.blocker = match self.blocker.filter(|&id| queue.is_waiting(id)) {
                 Some(id) => Some(id),
@@ -243,6 +250,28 @@ impl<'a> Turn<'a> {
             }
             Err(shortage) => Ok(Look::Wait(Some(with_advice(shortage)))),
         }
+    }
+
+    /// Checks the jobs that have to succeed first. Returns `None` when all of
+    /// them have.
+    fn look_at_dependencies(&mut self, queue: &Queue) -> Result<Option<Look>> {
+        let mut left = Vec::new();
+        for &id in &self.after {
+            let state = queue.get(id)?.map(|entry| entry.state);
+            match state {
+                Some(State::Done) => {}
+                Some(State::Waiting | State::Running) => left.push(id),
+                _ => {
+                    let problem = format!("job {id} had to succeed first, but it did not");
+                    return Ok(Some(Look::GiveUp(Exit::because(1, problem))));
+                }
+            }
+        }
+        self.after = left;
+        if self.after.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Look::Wait(Some(after(&self.after)))))
     }
 
     /// Checks the request against the present cards. Returns `None` when they
@@ -384,7 +413,11 @@ pub fn outlook(queue: &Queue, usage: &AllUsage) -> Result<Outlook> {
     let jobs = queue.jobs()?;
     let links = links_for(&jobs.waiting, None).unwrap_or_default();
     let mut claims = jobs.reserved;
-    let mut reasons = BTreeMap::new();
+    let held = jobs
+        .held
+        .iter()
+        .map(|(job, others)| (job.id, after(others)));
+    let mut reasons = held.collect::<BTreeMap<_, _>>();
     for (position, job) in jobs.waiting.iter().enumerate() {
         let plan = || match decide(&job.request, usage, &links, &claims) {
             Ok(_) => {
@@ -419,6 +452,11 @@ fn links_for(jobs: &[Waiting], deadline: Option<Instant>) -> Option<Links> {
 /// The reason to wait for the job `id`, which leaves nothing for this one.
 fn behind(id: u32) -> String {
     format!("behind job {id}")
+}
+
+/// The reason to wait for `jobs`, which have to succeed first.
+fn after(jobs: &[u32]) -> String {
+    format!("after {}", name_jobs(jobs))
 }
 
 /// Describes a shortage, and the way out of a self-made one.
