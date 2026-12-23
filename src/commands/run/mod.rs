@@ -1,16 +1,19 @@
 //! Select, wait to obtain, and execute commands smartly
 
-mod exec;
+pub(super) mod exec;
 mod selection;
-mod signals;
-mod turn;
+pub(super) mod signals;
+pub(super) mod turn;
 
 use std::env;
 
 use anyhow::Result;
 use itertools::Itertools;
 
-use self::{signals::Signals, turn::Turn};
+use self::{
+    signals::Signals,
+    turn::{Otherwise, Turn},
+};
 use super::{Exit, USAGE_ERROR};
 use crate::{
     options::{
@@ -33,7 +36,12 @@ impl Run {
         }
         request.warn_contradictions();
         let signals = Signals::install()?;
-        let mut turn = Turn::new(request, &signals, self.no_wait);
+        let otherwise = if self.no_wait {
+            Otherwise::GiveUp
+        } else {
+            Otherwise::Announce
+        };
+        let mut turn = Turn::new(request, &signals, otherwise);
         if self.dry_run {
             return turn.preview(&Queue::find()?);
         }
@@ -41,17 +49,22 @@ impl Run {
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let mut job = Queue::open()?.submit(args)?;
+        let mut job = Queue::open()?.submit(args, false)?;
         if let Some(exit) = turn.wait(&mut job)? {
             return Ok(exit);
         }
-        exec::run(&request.execute, &job, &signals)
+        let exit = exec::run(&request.execute, &job, &signals)?;
+        if let Err(error) = job.end(exit.code, exit.reason.clone()) {
+            // The command ran, so its exit code matters more.
+            log::warn!("{error:#}");
+        }
+        Ok(exit)
     }
 }
 
 impl Request {
     /// Checks the request before any probe; returns a user-facing problem.
-    fn problem(&self) -> Option<String> {
+    pub(super) fn problem(&self) -> Option<String> {
         if self.execute.command.first().is_some_and(String::is_empty) {
             return Some("the command's program name must not be empty".to_owned());
         }
@@ -64,7 +77,7 @@ impl Request {
             ));
         }
         for (key, value) in &self.execute.env {
-            if key == "CUDA_VISIBLE_DEVICES" || key == "GQ_CARDS" {
+            if ["CUDA_VISIBLE_DEVICES", "GQ_CARDS", "GQ_JOB_ID"].contains(&key.as_str()) {
                 return Some(format!(
                     "--env {key} is reserved: gq sets it for the command, remove it"
                 ));
@@ -80,8 +93,30 @@ impl Request {
         None
     }
 
+    /// Describes why the present cards can never satisfy the request.
+    pub(super) fn shortfall(&self, candidates: usize, present: &[usize]) -> Option<String> {
+        let count = self.select.count();
+        if candidates == 0 {
+            return Some(format!(
+                "no GPUs match the filter; present: {present:?}; check --include/--exclude"
+            ));
+        }
+        if candidates >= count {
+            return None;
+        }
+        let hint = if self.filter.has_index_filter() {
+            "lower -k or widen --include/--exclude"
+        } else {
+            "lower -k"
+        };
+        Some(format!(
+            "requested {count} GPUs but only {candidates} candidates are available; {hint} \
+             (present: {present:?})"
+        ))
+    }
+
     /// Warns about options that cannot work well together.
-    fn warn_contradictions(&self) {
+    pub(super) fn warn_contradictions(&self) {
         let sampling = u64::from(self.filter.probe_count - 1);
         if self.wait.timeout > 0 && sampling >= self.wait.timeout {
             log::warn!(

@@ -69,6 +69,11 @@ pub fn is_held(path: &Path) -> bool {
     })
 }
 
+/// Whether `file` is the lock file at `path` and holds its lock.
+pub fn is_ours(file: &File, path: &Path) -> bool {
+    is_current(file, path) && flock(file, FlockOperation::NonBlockingLockExclusive).is_ok()
+}
+
 /// Releases the lock on `file` for every process that inherited it.
 pub fn release(file: &File) {
     if let Err(err) = flock(file, FlockOperation::Unlock) {

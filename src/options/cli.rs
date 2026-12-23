@@ -37,9 +37,10 @@ pub struct Execute {
     pub dir: Option<PathBuf>,
     /// Set an environment variable for the command; repeatable.
     ///
-    /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are reserved: gq sets both for
-    /// the command and rejects them here. It also sets `CUDA_DEVICE_ORDER` to
-    /// `PCI_BUS_ID`, so that CUDA numbers the cards like `nvidia-smi`.
+    /// `CUDA_VISIBLE_DEVICES`, `GQ_CARDS`, and `GQ_JOB_ID` are reserved: gq
+    /// sets them for the command and rejects them here. It also sets
+    /// `CUDA_DEVICE_ORDER` to `PCI_BUS_ID`, so that CUDA numbers the cards like
+    /// `nvidia-smi`.
     #[arg(short = 'e', long, value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// Actual commands to run.
@@ -92,6 +93,17 @@ pub struct Run {
     pub dry_run: bool,
 }
 
+/// Queues a command to run in the background, and prints the id of its job
+///
+/// The job starts when it is its turn on the cards, even after you log out. It
+/// keeps the environment and the directory of this shell. Its output goes to a
+/// log file.
+#[derive(Args, Debug)]
+pub struct Add {
+    #[command(flatten)]
+    pub request: Request,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -128,6 +140,7 @@ pub struct Topology {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     Run(Run),
+    Add(Add),
     List(List),
     Topo(Topology),
 }

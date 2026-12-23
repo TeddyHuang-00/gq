@@ -76,18 +76,18 @@ It ignores `--poll` and does not wait.
 
 ## Run many tasks
 
-Start as many runs as you like.
-Each one waits until enough cards are idle and not reserved by another run, so they never overlap:
+Add as many jobs as you like.
+Each one waits in the background until enough cards are idle and not reserved by another job, so they never overlap:
 
 ```sh
 for config in a.toml b.toml c.toml; do
-    gq run -- python train.py --config "$config" > "$config.log" 2>&1 &
+    gq add -- python train.py --config "$config"
 done
-wait
 ```
 
-They start in the order in which they were started, first come first served.
-[Order](run.md#order) has the details.
+They start first come, first served, together with any `gq run` that waits; [Order](run.md#order) has the details.
+You can log out in the meantime.
+[Background jobs](jobs.md) describes where their output goes.
 
 Do not treat `--min-vram` or `--max-util` as a lock.
 They observe the cards at probe time and reserve nothing; the [reservation](run.md#reservation) does.

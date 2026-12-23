@@ -1,12 +1,12 @@
 //! Child process execution with reserved GPU environment and signal forwarding.
 
 use std::{
+    env,
     fs::File,
     io,
     os::unix::process::ExitStatusExt,
     path::Path,
     process::{Child, Command, ExitStatus},
-    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -17,10 +17,11 @@ use rustix::{
 use signal_hook::consts::signal::SIGINT;
 
 use super::signals::Signals;
-use crate::{commands::Exit, options::cli::Execute, queue::Job};
-
-/// How often a running job shows that its lock file is not a leftover.
-const REFRESH: Duration = Duration::from_secs(3600);
+use crate::{
+    commands::{Exit, add::SUPERVISE},
+    options::cli::Execute,
+    queue::{Job, REFRESH},
+};
 
 /// Makes CUDA number the cards the way `nvidia-smi` does. By default CUDA puts
 /// the fastest card first, so on a host with mixed cards the same index can
@@ -33,8 +34,8 @@ const ENOEXEC: i32 = 8;
 /// Runs a command on the cards of `job`, with inherited stdio.
 ///
 /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are always set to the ascending card
-/// list, and `CUDA_DEVICE_ORDER` to the order those indices refer to,
-/// overriding whatever `execute` says.
+/// list, `CUDA_DEVICE_ORDER` to the order those indices refer to, and
+/// `GQ_JOB_ID` to the job, overriding whatever `execute` says.
 ///
 /// # Errors
 ///
@@ -44,6 +45,18 @@ pub fn run(execute: &Execute, job: &Job, signals: &Signals) -> Result<Exit> {
     let Execute { dir, env, command } = execute;
     let dir = dir.as_deref();
     let mut prepared = prepare(command, dir, env, job.gpus())?;
+    prepared
+        .env("GQ_JOB_ID", job.id().to_string())
+        .env_remove(SUPERVISE);
+    let unbuffered = "PYTHONUNBUFFERED";
+    if job.is_background()
+        && env::var_os(unbuffered).is_none()
+        && !env.iter().any(|(key, _)| key == unbuffered)
+    {
+        // Python holds back output that goes to a file, so the log would look
+        // dead for minutes and miss the last lines of a killed job.
+        prepared.env(unbuffered, "1");
+    }
     match job.spawn(&mut prepared) {
         Ok(child) => supervise(child, job, signals)
             .with_context(|| format!("cannot wait for `{}`", command[0])),
@@ -85,7 +98,6 @@ fn start_failure(program: &str, dir: Option<&Path>, err: io::Error) -> Result<Ex
 /// Forwards signals to the job's command until it ends.
 fn supervise(mut child: Child, job: &Job, signals: &Signals) -> io::Result<Exit> {
     let mut forwarded = None;
-    let mut refreshed = Instant::now();
     let status = loop {
         // Reap first: this shrinks the signal-vs-exit race window in which a
         // forwarded signal could turn the child's own code into 128+n. It
@@ -97,10 +109,7 @@ fn supervise(mut child: Child, job: &Job, signals: &Signals) -> io::Result<Exit>
         if let Some(signal) = signals.take() {
             note_forwarded(&child, signal, &mut forwarded);
         }
-        if refreshed.elapsed() >= REFRESH {
-            job.refresh();
-            refreshed = Instant::now();
-        }
+        job.refresh();
         signals.wait(Some(REFRESH));
     };
 

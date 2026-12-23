@@ -21,6 +21,17 @@ use crate::{
 /// frees the memory of a job only some time after it ends.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 
+/// What to do with a job that cannot start at once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Otherwise {
+    /// End with a temporary failure.
+    GiveUp,
+    /// Tell the user why, and wait.
+    Announce,
+    /// Wait. Nobody is watching.
+    Wait,
+}
+
 /// Outcome of one look at the cards.
 enum Look {
     /// The cards are reserved for the job.
@@ -35,8 +46,7 @@ enum Look {
 pub struct Turn<'a> {
     request: &'a Request,
     signals: &'a Signals,
-    /// Give up instead of waiting.
-    no_wait: bool,
+    otherwise: Otherwise,
     started: Instant,
     /// The timeout is a wall-clock budget, so it bounds every `nvidia-smi`
     /// call too.
@@ -52,13 +62,13 @@ pub struct Turn<'a> {
 }
 
 impl<'a> Turn<'a> {
-    pub fn new(request: &'a Request, signals: &'a Signals, no_wait: bool) -> Self {
+    pub fn new(request: &'a Request, signals: &'a Signals, otherwise: Otherwise) -> Self {
         let started = Instant::now();
         let timeout = Duration::from_secs(request.wait.timeout);
         Self {
             request,
             signals,
-            no_wait,
+            otherwise,
             started,
             deadline: started
                 .checked_add(timeout)
@@ -76,7 +86,7 @@ impl<'a> Turn<'a> {
         if let Some(exit) = self.query_links()? {
             return Ok(Some(exit));
         }
-        let mut queued = false;
+        let mut announced = false;
         let mut pause = FIRST_PAUSE;
         loop {
             let reason = match self.look(job)? {
@@ -84,7 +94,7 @@ impl<'a> Turn<'a> {
                 Look::GiveUp(exit) => return Ok(Some(exit)),
                 Look::Wait(reason) => reason,
             };
-            if self.no_wait {
+            if self.otherwise == Otherwise::GiveUp {
                 return Ok(Some(reason.map_or_else(
                     || Exit::code(TEMPORARY_FAILURE),
                     |reason| {
@@ -101,13 +111,14 @@ impl<'a> Turn<'a> {
             if let Some(reason) = reason {
                 if !self.is_news(&reason) {
                     log::debug!("still waiting: {reason}");
-                } else if queued {
-                    log::info!("still waiting: {reason}");
+                } else if announced || self.otherwise == Otherwise::Wait {
+                    log::info!("waiting: {reason}");
                 } else {
                     notice!("job {} is queued: {reason}", job.id());
-                    queued = true;
+                    announced = true;
                 }
             }
+            job.refresh();
             let sleep = self.next_sleep(pause);
             log::debug!(
                 "next look in {:.1}s{}",
@@ -124,7 +135,7 @@ impl<'a> Turn<'a> {
             }
         }
         let cards = name_cards(job.gpus());
-        if queued {
+        if announced {
             let waited = duration::render(self.started.elapsed());
             notice!("job {} starts on {cards} after {waited}", job.id());
         } else {
@@ -190,7 +201,7 @@ impl<'a> Turn<'a> {
         }
         let usage = match probed {
             Ok(usage) => usage,
-            Err(error) if self.no_wait => {
+            Err(error) if self.otherwise == Otherwise::GiveUp => {
                 return Ok(Look::GiveUp(Exit::because(
                     TEMPORARY_FAILURE,
                     format!(
@@ -264,7 +275,7 @@ impl<'a> Turn<'a> {
                 );
             }
         }
-        if let Some(problem) = self.shortfall(indices.len(), &present) {
+        if let Some(problem) = self.request.shortfall(indices.len(), &present) {
             if first {
                 return Ok(Some(Look::GiveUp(Exit::because(USAGE_ERROR, problem))));
             }
@@ -278,28 +289,6 @@ impl<'a> Turn<'a> {
             filter.log_idle(*index, *stats);
         }
         Ok(None)
-    }
-
-    /// Describes why the present cards can never satisfy the request.
-    fn shortfall(&self, candidates: usize, present: &[usize]) -> Option<String> {
-        let count = self.request.select.count();
-        if candidates == 0 {
-            return Some(format!(
-                "no GPUs match the filter; present: {present:?}; check --include/--exclude"
-            ));
-        }
-        if candidates >= count {
-            return None;
-        }
-        let hint = if self.request.filter.has_index_filter() {
-            "lower -k or widen --include/--exclude"
-        } else {
-            "lower -k"
-        };
-        Some(format!(
-            "requested {count} GPUs but only {candidates} candidates are available; {hint} \
-             (present: {present:?})"
-        ))
     }
 
     /// Reads the links between the cards if this request depends on them.

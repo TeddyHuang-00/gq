@@ -74,9 +74,13 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(args: &options::cli::Cli) -> Result<commands::Exit> {
+    if let Ok(job) = std::env::var(commands::add::SUPERVISE) {
+        return commands::add::supervise(&job);
+    }
     match &args.command {
         options::cli::Commands::List(command) => command.execute(),
         options::cli::Commands::Topo(command) => command.execute(),
         options::cli::Commands::Run(command) => command.execute(),
+        options::cli::Commands::Add(command) => command.execute(),
     }
 }

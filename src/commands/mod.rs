@@ -1,3 +1,4 @@
+pub mod add;
 pub mod list;
 pub mod run;
 pub mod topo;

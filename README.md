@@ -9,6 +9,7 @@ It probes the cards, filters and selects a group, reserves it, sets `CUDA_VISIBL
 
 - **No clashes.** A card belongs to one `gq run` at a time, even while its job is still loading and the card looks idle.
 - **Fair order.** Runs that have to wait start first come, first served, as soon as cards are free.
+- **Background jobs.** `gq add` queues a command and returns. The job starts when it is its turn, even after you log out.
 - **Nothing to set up.** There is no daemon and no configuration.
 
 See [Typical workflow](docs/workflow.md) for the supported patterns.
@@ -79,6 +80,9 @@ gq list
 # One idle card, run a command directly (no shell)
 gq run -- python train.py
 
+# The same in the background; prints the job id
+gq add -- python train.py
+
 # Two cards for torchrun, preferring the best-connected pair
 gq run -k 2 --strategy topology-aware -- torchrun --nproc_per_node=2 train.py
 
@@ -105,6 +109,7 @@ A local build writes completion scripts to `target/release/completions` and a ma
 
 - [Typical GPU workflow](docs/workflow.md)
 - [Run lifecycle and waiting](docs/run.md)
+- [Background jobs](docs/jobs.md)
 - [Filters and idle detection](docs/filters.md)
 - [Topology-aware selection and calibration](docs/topology.md)
 - [CLI, output, exit codes, and completion](docs/cli.md)

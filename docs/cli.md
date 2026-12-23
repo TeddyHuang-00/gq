@@ -9,6 +9,7 @@ gq [GLOBAL OPTIONS] <COMMAND>
 ```mermaid
 flowchart TD
     GQ["gq"] --> RUN["gq run [OPTIONS] [COMMAND]..."]
+    GQ --> ADD["gq add [OPTIONS] COMMAND..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -53,11 +54,22 @@ gq run [OPTIONS] [COMMAND]...
 
 The command is executed directly, without a shell.
 Use `sh -c '...'` when shell syntax is needed.
-`CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are reserved and are set by `gq` on the child.
+`CUDA_VISIBLE_DEVICES`, `GQ_CARDS`, and `GQ_JOB_ID` are reserved and are set by `gq` on the child.
 `gq` also sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and rejects any other value in `--env`.
 
 Filter semantics are described in [filters.md](filters.md).
 Wait and execution semantics are described in [run.md](run.md).
+
+## gq add
+
+```text
+gq add [OPTIONS] COMMAND...
+```
+
+`gq add` queues a command to run in the background and prints the id of its job.
+It accepts the options of `gq run`, except `--no-wait` and `--dry-run`.
+It exits 0 once the job is queued, 64 for a request that cannot be satisfied, and 126 or 127 if the command cannot be run.
+[jobs.md](jobs.md) describes what happens next.
 
 ## gq list
 
