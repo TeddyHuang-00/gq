@@ -13,6 +13,7 @@ flowchart TD
     GQ["gq"] --> RUN["gq run [OPTIONS] [COMMAND]..."]
     GQ --> ADD["gq add [OPTIONS] COMMAND..."]
     GQ --> STATUS["gq status [OPTIONS] [JOB]..."]
+    GQ --> LOG["gq log [OPTIONS] [JOB]"]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -96,6 +97,20 @@ It shows all running jobs, the next 10 that wait, and the last 10 that have ende
 | `done`    | Its command exited with 0.                                                                          |
 | `failed`  | Its command exited with another code, was killed by a signal, or never started, as after a timeout. |
 | `lost`    | It was killed together with its `gq` process, or the host went down. The exit code is unknown.      |
+
+## gq log
+
+```text
+gq log [OPTIONS] [JOB]
+```
+
+`gq log` prints the output of a background job, or of the newest one if no job is given.
+`gq logs` does the same.
+
+| Option                | Default   | Meaning                                                        |
+| --------------------- | --------- | -------------------------------------------------------------- |
+| `-f, --follow`        | off       | Print new output as it arrives, until the job ends.            |
+| `-n, --lines <COUNT>` | all lines | Start with the last lines instead of the beginning of the log. |
 
 ## gq list
 

@@ -1,5 +1,6 @@
 pub mod add;
 pub mod list;
+pub mod logs;
 pub mod run;
 pub mod status;
 pub mod topo;

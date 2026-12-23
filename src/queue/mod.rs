@@ -250,7 +250,7 @@ impl Queue {
     }
 
     /// The job `id`, if gq knows it.
-    fn get(&self, id: u32) -> Result<Option<Entry>> {
+    pub fn get(&self, id: u32) -> Result<Option<Entry>> {
         let entry = |record: Record, alive| Entry {
             state: record.state(alive),
             log: record.background.then(|| self.log_path(id)),
@@ -301,7 +301,7 @@ impl Queue {
     }
 
     /// Whether a job's gq process, or the command it started, still runs.
-    fn is_alive(&self, id: u32) -> bool {
+    pub fn is_alive(&self, id: u32) -> bool {
         lock::is_held(&self.lock_path(id))
     }
 

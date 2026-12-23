@@ -121,6 +121,22 @@ pub struct Status {
     pub format: OutputMode,
 }
 
+/// Prints the output of a background job
+#[derive(Args, Debug)]
+pub struct Log {
+    /// The id of the job; the newest background job by default
+    #[arg(value_name = "JOB")]
+    pub job: Option<u32>,
+
+    /// Print new output as it arrives, until the job ends
+    #[arg(short, long)]
+    pub follow: bool,
+
+    /// Start with the last lines instead of the beginning
+    #[arg(short = 'n', long, value_name = "COUNT")]
+    pub lines: Option<usize>,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -159,6 +175,8 @@ pub enum Commands {
     Run(Run),
     Add(Add),
     Status(Status),
+    #[command(visible_alias = "logs")]
+    Log(Log),
     List(List),
     Topo(Topology),
 }

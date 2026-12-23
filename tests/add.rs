@@ -5,17 +5,16 @@ mod common;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use common::{Holder, TempDir, Terminal, add, code, ended, gq, run, text, write_stub};
-use serde_json::Value;
 
-/// Reads the log file of a job, given its status.
-fn log(job: &Value) -> Result<String> {
-    let path = job["log"].as_str().context("the job has no log")?;
-    fs::read_to_string(path).with_context(|| format!("cannot read {path}"))
+/// The output of the job `id`.
+fn log(stub: &Path, id: u32) -> Result<String> {
+    Ok(text(&run(stub, &["log", &id.to_string()])?.stdout))
 }
 
 #[test]
@@ -43,7 +42,7 @@ fn runs_in_the_background_and_keeps_output_and_exit_code() -> Result<()> {
     assert!(start.elapsed() < Duration::from_millis(500), "it blocked");
 
     let job = ended(&stub, 1)?;
-    assert_eq!(log(&job)?, "job 1 on 0 in work, inherited 1\noops\n");
+    assert_eq!(log(&stub, 1)?, "job 1 on 0 in work, inherited 1\noops\n");
     assert_eq!(job["exit_code"], 3, "{job}");
     Ok(())
 }
@@ -60,7 +59,7 @@ fn a_job_survives_the_terminal_it_was_started_from() -> Result<()> {
     drop(terminal); // hangs up
 
     let job = ended(&stub, 1)?;
-    assert_eq!(log(&job)?, "survived\n");
+    assert_eq!(log(&stub, 1)?, "survived\n");
     assert_eq!(job["state"], "done", "{job}");
     Ok(())
 }
@@ -84,7 +83,7 @@ fn background_jobs_share_the_queue_with_foreground_runs() -> Result<()> {
     for id in 2..=4 {
         let job = ended(&stub, id)?;
         assert_eq!(job["state"], "done", "{job}");
-        assert_eq!(log(&job)?, "", "a waiting job wrote to its log");
+        assert_eq!(log(&stub, id)?, "", "a waiting job wrote to its log");
     }
     assert_eq!(fs::read_to_string(&order)?, "2\n3\n4\n");
     Ok(())
@@ -132,6 +131,6 @@ fn a_job_that_gives_up_leaves_the_reason() -> Result<()> {
     assert_eq!(job["exit_code"], 75, "{job}");
     let reason = "timed out after 1s waiting for available GPUs";
     assert_eq!(job["note"], reason, "{job}");
-    assert!(log(&job)?.contains(reason), "{}", log(&job)?);
+    assert!(log(&stub, id)?.contains(reason), "{}", log(&stub, id)?);
     Ok(())
 }

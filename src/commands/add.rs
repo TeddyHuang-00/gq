@@ -56,10 +56,9 @@ impl Add {
             .context("the arguments of a background job must be valid UTF-8")?;
         let job = Queue::open()?.submit(args, true)?;
         let id = job.id();
-        let log = job.log_path();
         detach(job)?;
         if io::stdout().is_terminal() && log::log_enabled!(log::Level::Error) {
-            println!("job {id} is queued; its output goes to {}", log.display());
+            println!("job {id} is queued; `gq log -f {id}` follows its output");
         } else {
             println!("{id}");
         }

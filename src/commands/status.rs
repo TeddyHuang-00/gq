@@ -153,24 +153,44 @@ impl Row {
         if color { paint.colorize(text) } else { text }
     }
 
-    /// Everything about the job, for a closer look.
-    fn details(&self) -> String {
-        let mut state = vec![match self.exit_code {
+    /// The state with the cards and the time, such as `running on GPU 0 for
+    /// 5s`.
+    fn summary(&self) -> String {
+        let mut parts = vec![match self.exit_code {
             Some(code @ 1..) => format!("{} with exit code {code}", self.state),
             _ => self.state.to_string(),
         }];
         if !self.gpus.is_empty() {
-            state.push(format!("on {}", name_cards(&self.gpus)));
+            parts.push(format!("on {}", name_cards(&self.gpus)));
         }
         if let Some(time) = self.time() {
             let preposition = if self.ended.is_some() { "after" } else { "for" };
-            state.push(format!("{preposition} {time}"));
+            parts.push(format!("{preposition} {time}"));
         }
-        if let Some(ended) = self.ended {
+        parts.join(" ")
+    }
+
+    fn sentence(&self) -> String {
+        let verb = match self.state {
+            State::Failed => "",
+            _ => "is ",
+        };
+        let note = self.note.as_ref().map(|note| format!(": {note}"));
+        let summary = self.summary();
+        format!(
+            "job {} {verb}{summary}{}",
+            self.id,
+            note.unwrap_or_default()
+        )
+    }
+
+    /// Everything about the job, for a closer look.
+    fn details(&self) -> String {
+        let ago = self.ended.map_or_else(String::new, |ended| {
             let ago = Duration::from_secs(now().saturating_sub(ended));
-            state.push(format!("({} ago)", duration::render(ago)));
-        }
-        let mut lines = vec![("State", state.join(" "))];
+            format!(", {} ago", duration::render(ago))
+        });
+        let mut lines = vec![("State", self.summary() + &ago)];
         lines.extend(self.note.clone().map(|note| ("Note", note)));
         lines.push(("Command", shell(&self.command)));
         lines.extend(self.directory.clone().map(|dir| ("Directory", dir)));
@@ -183,6 +203,33 @@ impl Row {
     }
 }
 
+/// Tells how the job in `entry` is doing.
+pub fn sentence(queue: &Queue, entry: Entry) -> String {
+    let rows = describe(queue, vec![entry]);
+    rows.first().map_or_else(String::new, Row::sentence)
+}
+
+/// Describes `entries`. This takes a look at the cards if one of them waits.
+fn describe(queue: &Queue, entries: Vec<Entry>) -> Vec<Row> {
+    let mut outlook = Outlook::default();
+    if entries.iter().any(|entry| entry.state == State::Waiting) {
+        outlook = AllUsage::query(1)
+            .and_then(|usage| turn::outlook(queue, &usage))
+            .unwrap_or_else(|err| {
+                log::warn!("cannot tell why jobs wait: {err:#}");
+                outlook
+            });
+    }
+    rows(entries, &outlook)
+}
+
+fn rows(entries: Vec<Entry>, outlook: &Outlook) -> Vec<Row> {
+    entries
+        .into_iter()
+        .map(|entry| Row::new(entry, &outlook.reasons))
+        .collect()
+}
+
 impl Status {
     pub fn execute(&self) -> Result<Exit> {
         let queue = Queue::find()?;
@@ -191,17 +238,7 @@ impl Status {
         } else {
             queue.select(&self.jobs)?
         };
-        let outlook = if entries.iter().any(|entry| entry.state == State::Waiting) {
-            AllUsage::query(1)
-                .and_then(|usage| turn::outlook(&queue, &usage))
-                .unwrap_or_else(|err| {
-                    log::warn!("cannot tell why jobs wait: {err:#}");
-                    Outlook::default()
-                })
-        } else {
-            Outlook::default()
-        };
-        let rows = describe(entries, &outlook);
+        let rows = describe(&queue, entries);
         match self.format {
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
             OutputMode::Csv => {
@@ -240,7 +277,7 @@ pub fn overview() -> Result<Exit> {
         }
         Err(_) => Outlook::default(),
     };
-    let rows = describe(queue.all()?, &outlook);
+    let rows = rows(queue.all()?, &outlook);
     if rows.is_empty() {
         notice!("there are no jobs; `gq --help` shows what gq can do");
     } else {
@@ -248,13 +285,6 @@ pub fn overview() -> Result<Exit> {
     }
     // A broken driver is no reason to hide the jobs.
     usage.map(|_| Exit::OK)
-}
-
-fn describe(entries: Vec<Entry>, outlook: &Outlook) -> Vec<Row> {
-    entries
-        .into_iter()
-        .map(|entry| Row::new(entry, &outlook.reasons))
-        .collect()
 }
 
 /// Prints the running jobs, and the closest of the others unless `all` is set.
