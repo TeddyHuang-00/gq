@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::plan::{Claim, Claims, Links, Shortage, claim, decide};
 use crate::{
-    options::cli::{Cli, Commands, SelectWaitAndExecute as Request},
+    options::cli::{Cli, Commands, Request},
     process::Process,
 };
 
@@ -49,11 +49,11 @@ impl Record {
     fn request(&self) -> Option<Request> {
         let program = std::iter::once("gq");
         let cli = Cli::try_parse_from(program.chain(self.args.iter().map(String::as_str)));
-        let Ok(Commands::Run(request)) = cli.map(|cli| cli.command) else {
+        let Ok(Commands::Run(run)) = cli.map(|cli| cli.command) else {
             log::debug!("cannot tell what job {} asks for", self.id);
             return None;
         };
-        Some(request)
+        Some(run.request)
     }
 }
 

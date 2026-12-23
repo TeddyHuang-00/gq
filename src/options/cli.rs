@@ -23,14 +23,6 @@ pub struct Waiting {
     /// Exit with code 75 after this many seconds; 0 waits forever.
     #[arg(long, value_name = "SECONDS", default_value_t = 0)]
     pub timeout: u64,
-    /// Make one round of probes; exit with code 75 if no matching idle GPUs
-    /// are found or the probe fails.
-    #[arg(
-        long,
-        visible_alias = "no-waiting",
-        conflicts_with_all = ["poll", "timeout"]
-    )]
-    pub no_wait: bool,
 }
 
 /// Controls the execution of commands
@@ -50,9 +42,6 @@ pub struct Execute {
     /// `PCI_BUS_ID`, so that CUDA numbers the cards like `nvidia-smi`.
     #[arg(short = 'e', long, value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
-    /// Probe and select once, print the decision, then exit; no command runs.
-    #[arg(long)]
-    pub dry_run: bool,
     /// Actual commands to run.
     ///
     /// You can optionally insert `--` before the commands for better
@@ -61,10 +50,9 @@ pub struct Execute {
     pub command: Vec<String>,
 }
 
-/// Queries and waits for available GPUs, then starts the job with selected
-/// cards
+// What a job asks for, and what it runs.
 #[derive(Args, Debug)]
-pub struct SelectWaitAndExecute {
+pub struct Request {
     #[command(flatten, next_help_heading = "Filtering cards")]
     pub filter: Filter,
 
@@ -76,6 +64,32 @@ pub struct SelectWaitAndExecute {
 
     #[command(flatten, next_help_heading = "Execution")]
     pub execute: Execute,
+}
+
+/// Queries and waits for available GPUs, then starts the job with selected
+/// cards
+#[derive(Args, Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`dry_run` is named after its flag"
+)]
+pub struct Run {
+    #[command(flatten)]
+    pub request: Request,
+
+    /// Make one round of probes; exit with code 75 if no matching idle GPUs
+    /// are found or the probe fails.
+    #[arg(
+        long,
+        visible_alias = "no-waiting",
+        conflicts_with_all = ["poll", "timeout"],
+        help_heading = "Waiting for cards"
+    )]
+    pub no_wait: bool,
+
+    /// Probe and select once, print the decision, then exit; no command runs.
+    #[arg(long, help_heading = "Execution")]
+    pub dry_run: bool,
 }
 
 /// Splits a `KEY=VALUE` environment assignment.
@@ -113,7 +127,7 @@ pub struct Topology {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    Run(SelectWaitAndExecute),
+    Run(Run),
     List(List),
     Topo(Topology),
 }

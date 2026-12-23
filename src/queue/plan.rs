@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fmt};
 
 use crate::{
     data::{AllUsage, LinkProfile, Topology, UsageInfo},
-    options::cli::SelectWaitAndExecute as Request,
+    options::cli::Request,
 };
 
 /// What topology-aware selection knows about the links between cards.
@@ -173,7 +173,7 @@ mod tests {
     fn request(options: &str) -> Request {
         let args = ["gq", "run"].into_iter().chain(options.split_whitespace());
         match Cli::try_parse_from(args).map(|cli| cli.command) {
-            Ok(Commands::Run(request)) => request,
+            Ok(Commands::Run(run)) => run.request,
             other => panic!("cannot parse {options:?}: {other:?}"),
         }
     }

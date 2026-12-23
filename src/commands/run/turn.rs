@@ -11,7 +11,7 @@ use super::{
 use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
     data::{AllUsage, LinkProfile, Topology},
-    options::cli::SelectWaitAndExecute,
+    options::cli::Request,
     queue::{Job, Links, Queue, Waiting, blocker, claim, decide},
     writer::duration,
 };
@@ -33,8 +33,10 @@ enum Look {
 
 /// Finds cards for one request.
 pub struct Turn<'a> {
-    request: &'a SelectWaitAndExecute,
+    request: &'a Request,
     signals: &'a Signals,
+    /// Give up instead of waiting.
+    no_wait: bool,
     started: Instant,
     /// The timeout is a wall-clock budget, so it bounds every `nvidia-smi`
     /// call too.
@@ -50,12 +52,13 @@ pub struct Turn<'a> {
 }
 
 impl<'a> Turn<'a> {
-    pub fn new(request: &'a SelectWaitAndExecute, signals: &'a Signals) -> Self {
+    pub fn new(request: &'a Request, signals: &'a Signals, no_wait: bool) -> Self {
         let started = Instant::now();
         let timeout = Duration::from_secs(request.wait.timeout);
         Self {
             request,
             signals,
+            no_wait,
             started,
             deadline: started
                 .checked_add(timeout)
@@ -81,7 +84,7 @@ impl<'a> Turn<'a> {
                 Look::GiveUp(exit) => return Ok(Some(exit)),
                 Look::Wait(reason) => reason,
             };
-            if self.request.wait.no_wait {
+            if self.no_wait {
                 return Ok(Some(reason.map_or_else(
                     || Exit::code(TEMPORARY_FAILURE),
                     |reason| {
@@ -187,7 +190,7 @@ impl<'a> Turn<'a> {
         }
         let usage = match probed {
             Ok(usage) => usage,
-            Err(error) if self.request.wait.no_wait => {
+            Err(error) if self.no_wait => {
                 return Ok(Look::GiveUp(Exit::because(
                     TEMPORARY_FAILURE,
                     format!(

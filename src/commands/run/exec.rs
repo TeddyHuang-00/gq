@@ -17,7 +17,7 @@ use rustix::{
 use signal_hook::consts::signal::SIGINT;
 
 use super::signals::Signals;
-use crate::{commands::Exit, queue::Job};
+use crate::{commands::Exit, options::cli::Execute, queue::Job};
 
 /// How often a running job shows that its lock file is not a leftover.
 const REFRESH: Duration = Duration::from_secs(3600);
@@ -30,23 +30,19 @@ pub const DEVICE_ORDER: (&str, &str) = ("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
 /// ENOEXEC, the same number on every unix platform gq runs on.
 const ENOEXEC: i32 = 8;
 
-/// Runs `command` on the cards of `job`, with inherited stdio.
+/// Runs a command on the cards of `job`, with inherited stdio.
 ///
 /// `CUDA_VISIBLE_DEVICES` and `GQ_CARDS` are always set to the ascending card
 /// list, and `CUDA_DEVICE_ORDER` to the order those indices refer to,
-/// overriding whatever `env` says.
+/// overriding whatever `execute` says.
 ///
 /// # Errors
 ///
 /// An empty command, a spawn failure other than a missing or non-executable
 /// program, or an error from `wait`.
-pub fn run(
-    command: &[String],
-    dir: Option<&Path>,
-    env: &[(String, String)],
-    job: &Job,
-    signals: &Signals,
-) -> Result<Exit> {
+pub fn run(execute: &Execute, job: &Job, signals: &Signals) -> Result<Exit> {
+    let Execute { dir, env, command } = execute;
+    let dir = dir.as_deref();
     let mut prepared = prepare(command, dir, env, job.gpus())?;
     match job.spawn(&mut prepared) {
         Ok(child) => supervise(child, job, signals)
