@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 
 use anyhow::Result;
-use common::{TempDir, code, config_home, run, text, write_failing_topo_stub, write_stub};
+use common::{TempDir, code, config_home, gq, run, text, write_failing_topo_stub, write_stub};
 
 #[test]
 fn topology_mismatch_is_an_error_not_a_panic() -> Result<()> {
@@ -136,6 +136,25 @@ fn config_file_overrides_topology_scores() -> Result<()> {
         "[link.bandwidth]\nsys = 10000\n",
     )?;
     let output = run(&stub, &args)?;
+    assert_eq!(code(&output), 0, "stderr: {}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).contains("would run on GPUs 0,2"),
+        "stdout: {}",
+        text(&output.stdout)
+    );
+
+    // Without XDG_CONFIG_HOME the file is looked up under `~/.config`.
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join(".config/gq"))?;
+    fs::copy(
+        config_dir.join("config.toml"),
+        home.join(".config/gq/config.toml"),
+    )?;
+    let output = gq(&stub)
+        .args(args)
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", &home)
+        .output()?;
     assert_eq!(code(&output), 0, "stderr: {}", text(&output.stderr));
     assert!(
         text(&output.stdout).contains("would run on GPUs 0,2"),
