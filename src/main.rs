@@ -19,6 +19,8 @@ use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use simple_logger::SimpleLogger;
 
+use self::options::cli::Commands;
+
 fn main() -> ExitCode {
     CompleteEnv::with_factory(options::cli::Cli::command)
         .var("GQ_COMPLETE")
@@ -78,9 +80,11 @@ fn dispatch(args: &options::cli::Cli) -> Result<commands::Exit> {
         return commands::add::supervise(&job);
     }
     match &args.command {
-        options::cli::Commands::List(command) => command.execute(),
-        options::cli::Commands::Topo(command) => command.execute(),
-        options::cli::Commands::Run(command) => command.execute(),
-        options::cli::Commands::Add(command) => command.execute(),
+        None => commands::status::overview(),
+        Some(Commands::Run(command)) => command.execute(),
+        Some(Commands::Add(command)) => command.execute(),
+        Some(Commands::Status(command)) => command.execute(),
+        Some(Commands::List(command)) => command.execute(),
+        Some(Commands::Topo(command)) => command.execute(),
     }
 }

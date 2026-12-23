@@ -1,6 +1,6 @@
 //! What is written down about jobs.
 
-use std::{fs, io, path::Path, time::SystemTime};
+use std::{fmt, fs, io, path::Path, time::SystemTime};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -45,18 +45,69 @@ pub struct Ending {
 }
 
 impl Record {
+    /// Whether nobody needs the record once the job is gone. A `gq run` that
+    /// never started its command is like any interrupted command.
+    pub const fn is_leftover(&self) -> bool {
+        !self.background && self.gpus.is_none()
+    }
+
+    /// The state of the job, given whether some process still holds its lock.
+    pub const fn state(&self, alive: bool) -> State {
+        match &self.ended {
+            Some(ending) if ending.code == 0 => State::Done,
+            Some(_) => State::Failed,
+            None if !alive => State::Lost,
+            None if self.gpus.is_some() => State::Running,
+            None => State::Waiting,
+        }
+    }
+
+    /// The command to run, or everything that is known if it is not clear.
+    pub fn command(&self) -> Vec<String> {
+        self.request()
+            .map_or_else(|| self.args.clone(), |request| request.execute.command)
+    }
+
     /// What the job asks for, unless another version of gq wrote the record.
     pub fn request(&self) -> Option<Request> {
         let program = std::iter::once("gq");
         let cli = Cli::try_parse_from(program.chain(self.args.iter().map(String::as_str)));
         match cli.map(|cli| cli.command) {
-            Ok(Commands::Run(run)) => Some(run.request),
-            Ok(Commands::Add(add)) => Some(add.request),
+            Ok(Some(Commands::Run(run))) => Some(run.request),
+            Ok(Some(Commands::Add(add))) => Some(add.request),
             _ => {
                 log::debug!("cannot tell what job {} asks for", self.id);
                 None
             }
         }
+    }
+}
+
+/// Where a job is in its life.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// It waits for cards.
+    Waiting,
+    /// Its command runs.
+    Running,
+    /// Its command succeeded.
+    Done,
+    /// Its command failed, or could not be started.
+    Failed,
+    /// It disappeared with its gq process, for example in a reboot.
+    Lost,
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Waiting => "waiting",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Lost => "lost",
+        })
     }
 }
 

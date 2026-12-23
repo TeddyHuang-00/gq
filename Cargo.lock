@@ -249,10 +249,12 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "shlex",
  "signal-hook",
  "simple_logger",
  "tabled",
  "toml",
+ "unicode-width",
 ]
 
 [[package]]

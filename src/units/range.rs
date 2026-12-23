@@ -1,8 +1,8 @@
-//! Parsing individual GPU index ranges such as `0` or `0-3`.
+//! Parsing ranges of cards or jobs, such as `0` or `0-3`.
 
 use std::{fmt, ops::Range};
 
-/// Parse one inclusive GPU index range into Rust's half-open range type.
+/// Parse one inclusive range into Rust's half-open range type.
 ///
 /// A single index such as `3` becomes `3..4`; `0-3` becomes `0..4`.
 pub fn parse(input: &str) -> Result<Range<usize>, RangeError> {
@@ -95,9 +95,9 @@ impl fmt::Display for RangeError {
         }
         let message = match kind {
             ErrorKind::Empty => return f.write_str("range is empty"),
-            ErrorKind::ExpectedIndex => "expected a GPU index",
+            ErrorKind::ExpectedIndex => "expected a number",
             ErrorKind::UnexpectedTrailing => "unexpected trailing characters",
-            ErrorKind::IndexTooLarge => "GPU index too large",
+            ErrorKind::IndexTooLarge => "number too large",
             ErrorKind::Reversed { .. } => unreachable!(),
         };
         writeln!(f, "invalid range: {message}")?;
@@ -128,10 +128,7 @@ mod tests {
 
     #[test]
     fn displays_positioned_errors() {
-        assert_eq!(
-            error("1-"),
-            "invalid range: expected a GPU index\n  1-\n    ^"
-        );
+        assert_eq!(error("1-"), "invalid range: expected a number\n  1-\n    ^");
         assert_eq!(
             error("1-2-3"),
             "invalid range: unexpected trailing characters\n  1-2-3\n     ^"
@@ -145,6 +142,6 @@ mod tests {
     #[test]
     fn rejects_empty_and_overflowing_ranges() {
         assert_eq!(error("   "), "range is empty");
-        assert!(error(&usize::MAX.to_string()).contains("GPU index too large"));
+        assert!(error(&usize::MAX.to_string()).contains("number too large"));
     }
 }

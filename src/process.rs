@@ -33,6 +33,11 @@ impl Process {
         }
     }
 
+    /// Whether the process still exists.
+    pub fn is_running(self) -> bool {
+        self.stat().is_some()
+    }
+
     /// Whether the process is suspended, for example with Ctrl-Z.
     pub fn is_stopped(self) -> bool {
         self.stat()

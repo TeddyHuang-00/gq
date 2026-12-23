@@ -25,6 +25,31 @@ That includes a missing program, a missing `--dir`, and a request that no set of
 Python holds back output that goes to a file, so `gq` sets `PYTHONUNBUFFERED=1` unless you have set it to something else.
 `-e PYTHONUNBUFFERED=` restores the usual behavior.
 
+## Look after the jobs
+
+`gq` alone shows the cards and the jobs, and `gq status` only the jobs:
+
+```text
+┌─────┬────────────┬──────┬─────────┬──────────────────────────────────────────────────┐
+│ Job │ State      │ GPUs │ Time    │ Command                                          │
+├─────┼────────────┼──────┼─────────┼──────────────────────────────────────────────────┤
+│ 7   │ failed (1) │ 2    │ 12s     │ python prepare.py                                │
+│ 8   │ done       │ 2    │ 14m 03s │ python prepare.py --workers 4                    │
+│ 9   │ running    │ 0,1  │ 2h 10m  │ torchrun --nproc_per_node=2 train.py             │
+│ 10  │ waiting    │      │ 5m 12s  │ torchrun --nproc_per_node=4 train.py             │
+│     │            │      │         │ needs 4 of 4 GPUs, 1 free (2 reserved, 1 in use) │
+│ 11  │ waiting    │      │ 5m 10s  │ python eval.py                                   │
+│     │            │      │         │ behind job 10                                    │
+└─────┴────────────┴──────┴─────────┴──────────────────────────────────────────────────┘
+```
+
+A waiting job always comes with the reason.
+Time is how long a job has been waiting or running, or how long it ran.
+`gq status 7` prints everything about one job, and `-f json` or `-f csv` everything about all of them.
+
+A `gq run` appears here too, once it waits or runs.
+`gq` remembers the last 100 of those that ended, and every background job.
+
 ## What keeps a job going
 
 There is no daemon.
@@ -34,3 +59,4 @@ It has left your session, so the job goes on after you close the terminal or los
 - A few hosts stop all processes of users who log out: those with `KillUserProcesses=yes` in `logind.conf`.
   There, run `loginctl enable-linger` once and start jobs with `systemd-run --user --scope gq add ...`.
 - A reboot ends all jobs, and they do not start again by themselves.
+  `gq status` lists them as `lost`.

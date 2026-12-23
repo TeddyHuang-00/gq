@@ -1,8 +1,10 @@
 # CLI reference
 
 ```text
-gq [GLOBAL OPTIONS] <COMMAND>
+gq [GLOBAL OPTIONS] [COMMAND]
 ```
+
+Without a command, `gq` shows the cards and the jobs, like `gq list` and `gq status` together.
 
 ## Command tree
 
@@ -10,6 +12,7 @@ gq [GLOBAL OPTIONS] <COMMAND>
 flowchart TD
     GQ["gq"] --> RUN["gq run [OPTIONS] [COMMAND]..."]
     GQ --> ADD["gq add [OPTIONS] COMMAND..."]
+    GQ --> STATUS["gq status [OPTIONS] [JOB]..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -71,6 +74,29 @@ It accepts the options of `gq run`, except `--no-wait` and `--dry-run`.
 It exits 0 once the job is queued, 64 for a request that cannot be satisfied, and 126 or 127 if the command cannot be run.
 [jobs.md](jobs.md) describes what happens next.
 
+## gq status
+
+```text
+gq status [OPTIONS] [JOB]...
+```
+
+`gq status` lists the jobs and says why the waiting ones wait.
+It shows all running jobs, the next 10 that wait, and the last 10 that have ended, and counts the rest.
+`JOB` is an id or an inclusive range, such as `3` or `5-7`; given any, `gq` prints everything it knows about these jobs instead.
+
+| Option                  | Default  | Meaning                                                                           |
+| ----------------------- | -------- | --------------------------------------------------------------------------------- |
+| `-a, --all`             | off      | Show every job.                                                                   |
+| `-f, --format <FORMAT>` | `pretty` | Output format: `pretty`, `json`, or `csv`. The last two always contain every job. |
+
+| State     | Meaning                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| `waiting` | The job waits for cards. The reason is computed from the queue and one probe.                       |
+| `running` | Its command runs.                                                                                   |
+| `done`    | Its command exited with 0.                                                                          |
+| `failed`  | Its command exited with another code, was killed by a signal, or never started, as after a timeout. |
+| `lost`    | It was killed together with its `gq` process, or the host went down. The exit code is unknown.      |
+
 ## gq list
 
 ```text
@@ -107,6 +133,11 @@ With one GPU it warns that the topology cannot be determined and exits 0.
 - `pretty` prints a table.
 - `json` prints a compact JSON array of objects.
 - `csv` prints a header row followed by one row per card.
+
+`gq status` output has the columns or fields `id`, `state`, `gpus`, `exit_code`, `note`, `submitted`, `started`, `ended`, `command`, `directory`, and `log`.
+`note` is the reason why a job waits, or what went wrong.
+Times are in seconds since the epoch.
+`gpus` and `command` are arrays in JSON; in CSV, cards are separated by spaces and the command is quoted for a shell.
 
 `gq topo` describes pairwise links.
 The pretty matrix and JSON include both directions for each pair; CSV lists each unordered pair once.

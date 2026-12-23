@@ -1,6 +1,9 @@
 //! Waiting for a job's turn on the cards.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, bail};
 
@@ -12,7 +15,7 @@ use crate::{
     commands::{Exit, TEMPORARY_FAILURE, USAGE_ERROR, notice},
     data::{AllUsage, LinkProfile, Topology},
     options::cli::Request,
-    queue::{Job, Links, Queue, Waiting, blocker, claim, decide},
+    queue::{Job, Links, Queue, Shortage, Waiting, blocker, claim, decide},
     writer::duration,
 };
 
@@ -159,7 +162,8 @@ impl<'a> Turn<'a> {
         }
         let jobs = queue.jobs()?;
         self.query_links_for(&jobs.waiting);
-        let links = self.links.get_or_insert_default();
+        let no_links = Links::default();
+        let links = self.links.as_ref().unwrap_or(&no_links);
         let mut claims = jobs.reserved;
         for job in &jobs.waiting {
             claim(&mut claims, job.id, &job.request, &usage, links);
@@ -190,7 +194,7 @@ impl<'a> Turn<'a> {
                 None => blocker(queue.jobs()?.ahead_of(job.id()), self.request),
             };
             if let Some(id) = self.blocker {
-                return Ok(Look::Wait(Some(format!("behind job {id}"))));
+                return Ok(Look::Wait(Some(behind(id))));
             }
         }
         let probed = AllUsage::query_with_deadline(self.request.filter.probe_count, self.deadline);
@@ -310,18 +314,11 @@ impl<'a> Turn<'a> {
         Ok(None)
     }
 
-    /// Reads the links between the cards if one of `jobs` depends on them, to
-    /// know which cards it can use.
+    /// Reads the links between the cards if one of `jobs` depends on them.
     fn query_links_for(&mut self, jobs: &[Waiting]) {
-        if self.links.is_some() || !jobs.iter().any(|job| job.request.select.needs_topology()) {
-            return;
+        if self.links.is_none() {
+            self.links = links_for(jobs, self.deadline);
         }
-        let topology = Topology::query_with_deadline(self.deadline)
-            .inspect_err(|error| log::debug!("cannot plan with the topology: {error:#}"));
-        self.links = Some(Links {
-            topology: topology.ok(),
-            profile: LinkProfile::load().unwrap_or_default(),
-        });
     }
 
     /// Returns the exit for a pending signal or an expired timeout.
@@ -373,8 +370,50 @@ impl<'a> Turn<'a> {
     }
 }
 
+/// Tells why each waiting job waits, as far as the cards in `usage` show it.
+pub fn reasons(queue: &Queue, usage: &AllUsage) -> Result<BTreeMap<u32, String>> {
+    let jobs = queue.jobs()?;
+    let links = links_for(&jobs.waiting, None).unwrap_or_default();
+    let mut claims = jobs.reserved;
+    let mut reasons = BTreeMap::new();
+    for (position, job) in jobs.waiting.iter().enumerate() {
+        let plan = || match decide(&job.request, usage, &links, &claims) {
+            Ok(_) => {
+                // The job looks at the cards only now and then.
+                job.wake();
+                "about to start".to_owned()
+            }
+            Err(shortage) => with_advice(shortage),
+        };
+        let ahead = &jobs.waiting[..position];
+        let reason = blocker(ahead, &job.request).map_or_else(plan, behind);
+        reasons.insert(job.id, reason);
+        claim(&mut claims, job.id, &job.request, usage, &links);
+    }
+    Ok(reasons)
+}
+
+/// Reads the links between the cards if one of `jobs` depends on them, to know
+/// which cards it can use.
+fn links_for(jobs: &[Waiting], deadline: Option<Instant>) -> Option<Links> {
+    if !jobs.iter().any(|job| job.request.select.needs_topology()) {
+        return None;
+    }
+    let topology = Topology::query_with_deadline(deadline)
+        .inspect_err(|error| log::debug!("cannot plan with the topology: {error:#}"));
+    Some(Links {
+        topology: topology.ok(),
+        profile: LinkProfile::load().unwrap_or_default(),
+    })
+}
+
+/// The reason to wait for the job `id`, which leaves nothing for this one.
+fn behind(id: u32) -> String {
+    format!("behind job {id}")
+}
+
 /// Describes a shortage, and the way out of a self-made one.
-fn with_advice(shortage: crate::queue::Shortage) -> String {
+fn with_advice(shortage: Shortage) -> String {
     if shortage.is_topology_miss() {
         format!("{shortage}; `--strategy first` accepts any group")
     } else {

@@ -21,6 +21,7 @@ use rustix::{
     process::{Pid, Signal, kill_process},
     pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
 };
+use serde_json::Value;
 
 /// Idle card memory columns: 5 MiB used, below the default 100 MiB threshold.
 const IDLE: &str = ", 49140 MiB, 48536 MiB, 5 MiB, 0 %";
@@ -167,6 +168,56 @@ pub fn gq(stub: &Path) -> Command {
 
 pub fn run(stub: &Path, args: &[&str]) -> Result<Output> {
     gq(stub).args(args).output().context("cannot run gq")
+}
+
+/// Adds a background job and returns its id.
+pub fn add(stub: &Path, args: &[&str]) -> Result<u32> {
+    let output = gq(stub).arg("add").args(args).output()?;
+    let stderr = text(&output.stderr);
+    text(&output.stdout)
+        .trim()
+        .parse()
+        .with_context(|| format!("gq add {args:?} printed no id: {stderr}"))
+}
+
+/// What `gq status` says about the jobs in `selection`, or about all of them.
+pub fn status(stub: &Path, selection: &[&str]) -> Result<Vec<Value>> {
+    let output = gq(stub)
+        .args(["status", "--format", "json"])
+        .args(selection)
+        .output()?;
+    serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("no JSON from gq status: {}", text(&output.stderr)))
+}
+
+/// What `gq status` says about the job `id`.
+pub fn job(stub: &Path, id: u32) -> Result<Value> {
+    let mut jobs = status(stub, &[&id.to_string()])?;
+    jobs.pop().context("gq status said nothing")
+}
+
+/// Kills the gq process that looks after the job `id`, which cannot react.
+pub fn kill_gq(stub: &Path, id: u32) -> Result<()> {
+    let host = fs::read_dir(stub.with_file_name("state"))?.next();
+    let queue = host.context("there is no queue")??.path().join("queue");
+    let record: Value = serde_json::from_slice(&fs::read(queue.join(format!("{id}.json")))?)?;
+    let pid = record["gq"]["pid"].as_i64().context("no pid")?;
+    let pid = Pid::from_raw(pid.try_into()?).context("not a pid")?;
+    Ok(kill_process(pid, Signal::KILL)?)
+}
+
+/// Waits until the job `id` has ended, and returns its status.
+pub fn ended(stub: &Path, id: u32) -> Result<Value> {
+    let mut last = Value::Null;
+    wait_until(
+        || {
+            last = job(stub, id).unwrap_or_default();
+            !matches!(last["state"].as_str(), None | Some("waiting" | "running"))
+        },
+        10,
+    )
+    .with_context(|| format!("job {id} did not end: {last}"))?;
+    Ok(last)
 }
 
 pub fn code(output: &Output) -> i32 {

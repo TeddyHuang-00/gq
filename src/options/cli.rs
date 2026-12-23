@@ -1,6 +1,6 @@
 //! clap-facing command-line definitions.
 
-use std::path::PathBuf;
+use std::{ops::Range, path::PathBuf};
 
 use clap::{
     ArgAction, Args, Parser, Subcommand,
@@ -8,6 +8,7 @@ use clap::{
 };
 
 use super::{filter::Filter, output::OutputMode, select::Select};
+use crate::units::range;
 
 /// Controls how to obtain the cards
 #[derive(Args, Debug)]
@@ -104,6 +105,22 @@ pub struct Add {
     pub request: Request,
 }
 
+/// Shows the jobs, and why some of them wait
+#[derive(Args, Debug)]
+pub struct Status {
+    /// Show everything about these jobs, for example `3,5-7`
+    #[arg(value_name = "JOB", value_parser = range::parse, value_delimiter = ',')]
+    pub jobs: Vec<Range<usize>>,
+
+    /// Show every job, also those far back in the queue or in the past
+    #[arg(short, long, conflicts_with = "jobs")]
+    pub all: bool,
+
+    /// Output format; JSON and CSV always contain every job
+    #[arg(short, long, default_value = "pretty")]
+    pub format: OutputMode,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -141,6 +158,7 @@ pub struct Topology {
 pub enum Commands {
     Run(Run),
     Add(Add),
+    Status(Status),
     List(List),
     Topo(Topology),
 }
@@ -151,6 +169,7 @@ pub enum Commands {
     author,
     version,
     about = env!("CARGO_PKG_DESCRIPTION"),
+    after_help = "Without a command, gq shows the cards and the jobs.",
     styles = Styles::styled()
         .header(AnsiColor::BrightGreen.on_default().bold())
         .usage(AnsiColor::Yellow.on_default())
@@ -179,7 +198,7 @@ pub struct Cli {
     pub quiet: bool,
 
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[cfg(test)]

@@ -162,13 +162,18 @@ fn render_csv(rows: &[Row]) -> Result<String> {
 
 impl List {
     pub fn execute(&self) -> Result<Exit> {
-        let usage = AllUsage::query(self.filter.probe_count)?;
+        self.show(&AllUsage::query(self.filter.probe_count)?)?;
+        Ok(Exit::OK)
+    }
+
+    /// Prints the cards in `usage`.
+    pub fn show(&self, usage: &AllUsage) -> Result<()> {
         let present = usage.iter().map(|(index, _)| index).collect::<Vec<_>>();
         if present.is_empty() {
             anyhow::bail!("nvidia-smi reported no cards");
         }
         self.filter.warn_absent(&present);
-        let candidates = self.filter.candidates(&usage);
+        let candidates = self.filter.candidates(usage);
         let indices = candidates
             .iter()
             .map(|(index, _)| *index)
@@ -218,7 +223,7 @@ impl List {
             OutputMode::Json => println!("{}", writer::json::render(&rows)?),
             OutputMode::Csv => print!("{}", render_csv(&rows)?),
         }
-        Ok(Exit::OK)
+        Ok(())
     }
 }
 

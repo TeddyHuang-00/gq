@@ -10,6 +10,7 @@ It probes the cards, filters and selects a group, reserves it, sets `CUDA_VISIBL
 - **No clashes.** A card belongs to one `gq run` at a time, even while its job is still loading and the card looks idle.
 - **Fair order.** Runs that have to wait start first come, first served, as soon as cards are free.
 - **Background jobs.** `gq add` queues a command and returns. The job starts when it is its turn, even after you log out.
+- **No guessing.** `gq` shows every card and every job, and why a job waits.
 - **Nothing to set up.** There is no daemon and no configuration.
 
 See [Typical workflow](docs/workflow.md) for the supported patterns.
@@ -74,8 +75,8 @@ A local build writes completion scripts to `target/release/completions` and the 
 # Check topology (intended for multi-GPUs)
 gq topo
 
-# Current card status
-gq list
+# Cards and jobs at a glance
+gq
 
 # One idle card, run a command directly (no shell)
 gq run -- python train.py

@@ -141,7 +141,7 @@ fn join_cards(cards: &[usize]) -> String {
 }
 
 /// Names cards in a sentence: `GPU 0` or `GPUs 0,1`.
-fn name_cards(cards: &[usize]) -> String {
+pub(super) fn name_cards(cards: &[usize]) -> String {
     let plural = if cards.len() == 1 { "" } else { "s" };
     format!("GPU{plural} {}", join_cards(cards))
 }

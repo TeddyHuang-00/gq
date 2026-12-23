@@ -20,6 +20,8 @@ Use it to decide which cards belong in the same `-k` group.
 A card that is reserved for a `gq` job shows that job, a card that passes the idle predicate is marked `Available`, and the rest are marked `In use`.
 The predicate is the same one `gq run` uses, so the listing previews what a default run would accept.
 
+`gq` without a command prints the same table, followed by [your jobs](jobs.md#look-after-the-jobs).
+
 Both commands accept `-f json` and `-f csv` for scripts:
 
 ```sh

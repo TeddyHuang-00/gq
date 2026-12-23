@@ -13,8 +13,9 @@ mod record;
 
 use std::{
     env,
-    fs::{self, File},
+    fs::{self, DirEntry, File},
     io,
+    ops::Range,
     path::PathBuf,
 };
 
@@ -25,6 +26,7 @@ use self::record::Record;
 pub use self::{
     job::{Job, REFRESH},
     plan::{Claim, Claims, Links, Shortage, claim, decide},
+    record::{State, now},
 };
 use crate::{options::cli::Request, process::Process};
 
@@ -45,6 +47,21 @@ pub struct Waiting {
     pub id: u32,
     pub request: Request,
     gq: Process,
+}
+
+impl Waiting {
+    /// Makes the job look at the queue and the cards again.
+    pub fn wake(&self) {
+        self.gq.signal(Signal::URG);
+    }
+}
+
+/// A job as any gq process sees it, at one moment.
+pub struct Entry {
+    pub record: Record,
+    pub state: State,
+    /// The file with the output of a background job.
+    pub log: Option<PathBuf>,
 }
 
 impl Jobs {
@@ -101,8 +118,7 @@ impl Queue {
         let dir = env::current_dir().ok();
         let locked = self.lock()?;
         for record in self.records()? {
-            let never_ran = !record.background && record.gpus.is_none();
-            if never_ran && !self.is_alive(record.id) {
+            if record.is_leftover() && !self.is_alive(record.id) {
                 log::debug!("job {} is gone; forgetting it", record.id);
                 record::remove(&self.record_path(record.id));
             }
@@ -117,7 +133,7 @@ impl Queue {
             background,
             gq,
             gpus: None,
-            submitted: record::now(),
+            submitted: now(),
             started: None,
             ended: None,
         };
@@ -196,38 +212,92 @@ impl Queue {
         };
         for (position, job) in jobs.waiting.iter().enumerate() {
             if blocker(&jobs.waiting[..position], &job.request).is_none() {
-                job.gq.signal(Signal::URG);
+                job.wake();
             }
         }
     }
 
+    /// Every job that gq remembers, by id.
+    pub fn all(&self) -> Result<Vec<Entry>> {
+        let mut ids = self.ids("queue")?;
+        // A job that ends in between shows up twice.
+        ids.extend(self.ids("history")?);
+        ids.sort_unstable();
+        ids.dedup();
+        let entry = |id| skip_unreadable(self.get(id));
+        Ok(ids.into_iter().filter_map(entry).collect())
+    }
+
+    /// The jobs in `ranges`, by id.
+    pub fn select(&self, ranges: &[Range<usize>]) -> Result<Vec<Entry>> {
+        let ids = self.all()?;
+        let contains = |range: &Range<usize>, entry: &Entry| {
+            usize::try_from(entry.record.id).is_ok_and(|id| range.contains(&id))
+        };
+        for range in ranges {
+            let last = range.end - 1;
+            ensure!(
+                ids.iter().any(|entry| contains(range, entry)),
+                if range.start == last {
+                    format!("there is no job {last}")
+                } else {
+                    format!("there are no jobs {}-{last}", range.start)
+                }
+            );
+        }
+        let wanted = |entry: &Entry| ranges.iter().any(|range| contains(range, entry));
+        Ok(ids.into_iter().filter(wanted).collect())
+    }
+
+    /// The job `id`, if gq knows it.
+    fn get(&self, id: u32) -> Result<Option<Entry>> {
+        let entry = |record: Record, alive| Entry {
+            state: record.state(alive),
+            log: record.background.then(|| self.log_path(id)),
+            record,
+        };
+        // A job that ends writes its history first, then removes its record,
+        // and only then releases its lock. So look in the opposite order.
+        let record = record::read(&self.record_path(id))?;
+        if self.is_alive(id)
+            && let Some(record) = record
+        {
+            return Ok(Some(entry(record, true)));
+        }
+        if let Some(record) = record::read(&self.history_path(id))? {
+            return Ok(Some(entry(record, false)));
+        }
+        Ok(record
+            .filter(|record| !record.is_leftover() && self.record_path(id).exists())
+            .map(|record| entry(record, false)))
+    }
+
     /// All records of jobs that have not ended, including killed ones.
     fn records(&self) -> Result<Vec<Record>> {
-        let directory = self.state.join("queue");
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("cannot read the job queue {}", directory.display()));
-            }
+        let ids = self.ids("queue")?.into_iter();
+        // A job may end after the directory was listed.
+        Ok(ids
+            .filter_map(|id| skip_unreadable(record::read(&self.record_path(id))))
+            .collect())
+    }
+
+    /// The ids of the records in `directory`, in no particular order.
+    fn ids(&self, directory: &str) -> Result<Vec<u32>> {
+        let directory = self.state.join(directory);
+        let id = |entry: io::Result<DirEntry>| {
+            let path = entry?.path();
+            let name = path.file_stem().filter(|_| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            });
+            Ok(name.and_then(|name| name.to_str()?.parse().ok()))
         };
-        let mut records = Vec::new();
-        for entry in entries {
-            let path = entry
-                .with_context(|| format!("cannot read the job queue {}", directory.display()))?
-                .path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            match record::read(&path) {
-                Ok(Some(record)) => records.push(record),
-                // The job ended after the directory was listed.
-                Ok(None) => {}
-                Err(err) => log::warn!("ignoring a job record: {err:#}"),
-            }
+        match fs::read_dir(&directory) {
+            Ok(entries) => entries.filter_map(|entry| id(entry).transpose()).collect(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err),
         }
-        Ok(records)
+        .with_context(|| format!("cannot read the job queue {}", directory.display()))
     }
 
     /// Whether a job's gq process, or the command it started, still runs.
@@ -253,18 +323,23 @@ impl Queue {
 
     /// Forgets old `gq run` jobs. A long series of them should not pile up.
     fn trim_history(&self) {
-        let mut ids = fs::read_dir(self.state.join("history"))
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok()?.path().file_stem()?.to_str()?.parse().ok())
-            .filter(|&id: &u32| !self.log_path(id).exists())
-            .collect::<Vec<_>>();
+        let mut ids = self.ids("history").unwrap_or_default();
+        ids.retain(|&id| !self.log_path(id).exists());
         ids.sort_unstable();
         let excess = ids.len().saturating_sub(FOREGROUND_HISTORY);
         for &id in &ids[..excess] {
             record::remove(&self.history_path(id));
         }
     }
+}
+
+/// Skips a job whose record cannot be read, so that it does not hide the
+/// others.
+fn skip_unreadable<T>(result: Result<Option<T>>) -> Option<T> {
+    result.unwrap_or_else(|err| {
+        log::warn!("ignoring a job record: {err:#}");
+        None
+    })
 }
 
 /// The queue while no other gq process can change it.
