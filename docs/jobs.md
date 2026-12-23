@@ -50,7 +50,8 @@ Time is how long a job has been waiting or running, or how long it ran.
 `gq log 7` prints the output of a job, and `gq log -f` follows the newest one until it ends.
 
 A `gq run` appears in `gq status` too, once it waits or runs.
-`gq` remembers the last 100 of those that ended, and every background job.
+`gq` remembers the last 100 of those that ended, and every background job until you remove it.
+`gq clean --all` removes all jobs that have ended, and their logs; `gq clean 7-9` only the given ones.
 
 ## Chain jobs
 

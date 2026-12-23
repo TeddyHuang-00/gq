@@ -213,6 +213,23 @@ pub struct Retry {
     pub force: bool,
 }
 
+/// Forgets jobs that have ended, and deletes their output
+#[derive(Args, Debug)]
+pub struct Clean {
+    /// The jobs to forget, for example `3,5-7`
+    #[arg(
+        value_name = "JOB",
+        value_parser = range::parse,
+        value_delimiter = ',',
+        required_unless_present = "all"
+    )]
+    pub jobs: Vec<Range<usize>>,
+
+    /// Forget every job that has ended
+    #[arg(short, long, conflicts_with = "jobs")]
+    pub all: bool,
+}
+
 /// Splits a `KEY=VALUE` environment assignment.
 fn parse_env(value: &str) -> Result<(String, String), String> {
     let (key, value) = value
@@ -257,6 +274,7 @@ pub enum Commands {
     Cancel(Cancel),
     Wait(Wait),
     Retry(Retry),
+    Clean(Clean),
     List(List),
     Topo(Topology),
 }

@@ -420,9 +420,18 @@ impl Queue {
     }
 
     /// The jobs that others wait for. How they ended still matters.
-    fn needed(&self) -> BTreeSet<u32> {
-        let records = self.records().unwrap_or_default().into_iter();
-        records.flat_map(|record| record.after).collect()
+    pub fn needed(&self) -> BTreeSet<u32> {
+        let mut records = self.records().unwrap_or_default();
+        records.retain(|record| self.is_alive(record.id));
+        records.into_iter().flat_map(|job| job.after).collect()
+    }
+
+    /// Removes everything about a job that has ended.
+    pub fn forget(&self, id: u32) {
+        record::remove(&self.log_path(id));
+        record::remove(&self.lock_path(id));
+        record::remove(&self.record_path(id));
+        record::remove(&self.history_path(id));
     }
 }
 

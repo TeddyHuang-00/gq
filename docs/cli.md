@@ -17,6 +17,7 @@ flowchart TD
     GQ --> CANCEL["gq cancel [OPTIONS] JOB..."]
     GQ --> WAIT["gq wait [JOB]..."]
     GQ --> RETRY["gq retry [OPTIONS] JOB..."]
+    GQ --> CLEAN["gq clean [OPTIONS] JOB..."]
     GQ --> LIST["gq list [OPTIONS]"]
     GQ --> TOPO["gq topo [OPTIONS]"]
 ```
@@ -168,6 +169,20 @@ The exit code is that of `gq add`, and 1 if there was nothing to retry.
 | Option        | Default | Meaning                               |
 | ------------- | ------- | ------------------------------------- |
 | `-f, --force` | off     | Also repeat jobs that have succeeded. |
+
+## gq clean
+
+```text
+gq clean [OPTIONS] JOB...
+```
+
+`gq clean` removes jobs that have ended from the list, and deletes their log files.
+`JOB` is an id or an inclusive range, such as `3` or `5-7`.
+Jobs that wait or run are skipped, and so is a job that another one still [starts after](jobs.md#chain-jobs).
+
+| Option      | Default | Meaning                                                |
+| ----------- | ------- | ------------------------------------------------------ |
+| `-a, --all` | off     | Remove every job that has ended. Conflicts with `JOB`. |
 
 ## gq list
 
