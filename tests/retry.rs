@@ -27,9 +27,12 @@ fn repeats_what_did_not_succeed() -> Result<()> {
         assert_eq!(code(&output), 0, "stderr: {}", text(&output.stderr));
         Ok(())
     };
-    add(&["--dir", "sub"], "echo $VALUE; cat input")?;
+    // The first job must not fail before the second one is queued.
+    let first = "until [ -e ../go ]; do sleep 0.02; done; echo $VALUE; cat input";
+    add(&["--dir", "sub"], first)?;
     add(&["--after", "1"], "echo second")?;
     add(&[], "echo third")?;
+    fs::write(work.join("go"), "")?;
     assert_eq!(ended(&stub, 1)?["state"], "failed");
     assert_eq!(ended(&stub, 2)?["state"], "failed");
     assert_eq!(ended(&stub, 3)?["state"], "done");
