@@ -27,7 +27,7 @@ rustix = { version = "1.1.6", features = [
     "time",
 ] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 shlex = "2.0.1"
 signal-hook = "0.4.6"
 simple_logger = { version = "5.2.0", features = ["stderr"] }
