@@ -26,7 +26,7 @@ rustix = { version = "1.1.6", features = [
     "termios",
     "time",
 ] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 shlex = "2.0.1"
 signal-hook = "0.4.6"
