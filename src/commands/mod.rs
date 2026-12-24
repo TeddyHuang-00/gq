@@ -53,4 +53,16 @@ impl Exit {
             reason: Some(reason.into()),
         }
     }
+
+    /// Tells the user what went wrong, if there is anything to tell.
+    pub fn report(&self) {
+        if let Some(reason) = &self.reason {
+            let level = if self.code == TEMPORARY_FAILURE {
+                log::Level::Warn
+            } else {
+                log::Level::Error
+            };
+            log::log!(level, "{reason}");
+        }
+    }
 }
