@@ -320,7 +320,7 @@ install -Dm644 target/release/completions/gq.fish ~/.config/fish/completions/gq.
 For Elvish, copy `gq.elv` to `~/.config/elvish/lib/gq.elv` and add `use gq` to `rc.elv`.
 For PowerShell, copy `_gq.ps1` anywhere and add `. path\to\_gq.ps1` to `$PROFILE`.
 
-Homebrew and the `.deb` and `.rpm` packages install the completions and the man page automatically.
+Homebrew, the AUR package, and the `.deb` and `.rpm` packages install the completions and the man page automatically.
 Release archives contain `completions/` and `man/gq.1`, and the loose release assets include `gq.bash`, `_gq`, `gq.fish`, `gq.elv`, `_gq.ps1`, and `gq.1`.
 The install script, `cargo binstall`, and `cargo install` install only the binary, so either use dynamic completion or fetch the generated files from a release.
 

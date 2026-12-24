@@ -42,6 +42,14 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/TeddyHuang-00/gq/releas
 
 It puts the prebuilt binary into `~/.cargo/bin`, without root.
 
+### Arch Linux
+
+[`gq-bin`](https://aur.archlinux.org/packages/gq-bin) is in the AUR:
+
+```sh
+paru -S gq-bin
+```
+
 ### Debian, Ubuntu, Fedora, and other distributions
 
 Every [release](https://github.com/TeddyHuang-00/gq/releases/latest) has a `.deb` and a `.rpm` package for x86_64 and aarch64.
