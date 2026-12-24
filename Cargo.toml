@@ -1,6 +1,6 @@
 [package]
 name = "gq"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A small GPU job queue for Linux hosts without Slurm. No daemon, no root, no setup."
