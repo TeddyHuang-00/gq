@@ -1,0 +1,43 @@
+# The .deb and .rpm packages. Built by .github/workflows/publish-packages.yml
+# from the release archives: ARCH and VERSION come from the environment, and
+# stage/ holds the unpacked archive.
+name: gq
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: TeddyHuang-00 <TeddyHuang-00@users.noreply.github.com>
+description: |
+  A small GPU job queue for Linux hosts without Slurm.
+  No daemon, no root, no setup. Reads the cards from nvidia-smi.
+homepage: https://github.com/TeddyHuang-00/gq
+license: MIT OR Apache-2.0
+contents:
+  - src: stage/gq
+    dst: /usr/bin/gq
+    file_info: { mode: 0755 }
+  - src: stage/man/gq.1
+    dst: /usr/share/man/man1/gq.1
+    file_info: { mode: 0644 }
+  - src: stage/completions/gq.bash
+    dst: /usr/share/bash-completion/completions/gq
+    file_info: { mode: 0644 }
+  - src: stage/completions/gq.fish
+    dst: /usr/share/fish/vendor_completions.d/gq.fish
+    file_info: { mode: 0644 }
+  # Debian's zsh does not search site-functions.
+  - src: stage/completions/_gq
+    dst: /usr/share/zsh/vendor-completions/_gq
+    file_info: { mode: 0644 }
+    packager: deb
+  - src: stage/completions/_gq
+    dst: /usr/share/zsh/site-functions/_gq
+    file_info: { mode: 0644 }
+    packager: rpm
+  - src: stage/LICENSE-MIT
+    dst: /usr/share/licenses/gq/LICENSE-MIT
+    file_info: { mode: 0644 }
+  - src: stage/LICENSE-APACHE
+    dst: /usr/share/licenses/gq/LICENSE-APACHE
+    file_info: { mode: 0644 }

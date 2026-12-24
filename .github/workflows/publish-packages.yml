@@ -1,0 +1,86 @@
+# Publishes a release beyond GitHub's archives: .deb and .rpm packages.
+# (jj-release publishes to crates.io before it pushes the
+# tag.) Runs when the dist Release workflow finishes a tag build (its own
+# release, made with GITHUB_TOKEN, cannot trigger workflows), or by hand for an
+# existing tag: gh workflow run publish-packages.yml -f tag=vX.Y.Z
+name: Publish packages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.4.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  setup:
+    # Only after a successful release from a tag (the Release workflow also
+    # runs on pull requests, as a plan).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          tag="${TAG_INPUT:-$RUN_TAG}"
+          case "$tag" in v[0-9]*) ;; *) echo "::error::not a release tag: '$tag'"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  # Checks out the released commit, or the branch that a manual
+  # run is started from, so that a fix to packaging/ needs no new release.
+  linux-packages:
+    name: .deb and .rpm
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: 2.49.2
+        run: |
+          file="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          base="https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION"
+          curl -fsSLO "$base/$file"
+          curl -fsSL "$base/checksums.txt" | grep " $file\$" | sha256sum -c -
+          tar -xzf "$file" nfpm
+      - name: Build .deb and .rpm
+        env:
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          mkdir -p dl out
+          gh release download "$TAG" -D dl -p 'gq-*-unknown-linux-musl.tar.xz'
+          for target in x86_64:amd64 aarch64:arm64; do
+            # nfpm expands variables in version and arch, not in file paths.
+            rm -rf stage && mkdir stage
+            tar -xJf "dl/gq-${target%%:*}-unknown-linux-musl.tar.xz" -C stage --strip-components=1
+            for fmt in deb rpm; do
+              ARCH=${target##*:} VERSION=$VERSION ./nfpm package -f packaging/nfpm.yaml -p "$fmt" -t out/
+            done
+          done
+          (cd out && for f in *; do sha256sum "$f" > "$f.sha256"; done)
+          ls -l out
+          gh release upload "$TAG" out/* --clobber

@@ -42,6 +42,18 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/TeddyHuang-00/gq/releas
 
 It puts the prebuilt binary into `~/.cargo/bin`, without root.
 
+### Debian, Ubuntu, Fedora, and other distributions
+
+Every [release](https://github.com/TeddyHuang-00/gq/releases/latest) has a `.deb` and a `.rpm` package for x86_64 and aarch64.
+Download the one for your machine, then install it:
+
+```sh
+sudo apt install ./gq_*.deb   # Debian, Ubuntu
+sudo dnf install ./gq-*.rpm   # Fedora, RHEL
+```
+
+The packages install the binary, the man page, and the Bash, Zsh, and Fish completions.
+
 ### Linuxbrew
 
 ```sh
