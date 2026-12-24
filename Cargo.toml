@@ -32,7 +32,7 @@ shlex = "2.0.1"
 signal-hook = "0.4.6"
 simple_logger = { version = "5.2.0", features = ["stderr"] }
 tabled = { version = "0.22.0", features = ["ansi"] }
-toml = "1.2.1"
+toml = "1.2.3"
 unicode-width = "0.2.2"
 
 [build-dependencies]
