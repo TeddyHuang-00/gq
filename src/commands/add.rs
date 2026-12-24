@@ -182,8 +182,10 @@ pub fn supervise(id: &str) -> Result<Exit> {
         job.cancel();
         notice!("job {id} was cancelled");
     }
-    job.end(exit.code, exit.reason.clone())?;
-    Ok(exit)
+    // The log must be complete by the time that others see the job end.
+    exit.report();
+    job.end(exit.code, exit.reason)?;
+    Ok(Exit::code(exit.code))
 }
 
 fn run(job: &mut Job, signals: &Signals) -> Result<Exit> {
