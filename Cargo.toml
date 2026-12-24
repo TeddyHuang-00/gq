@@ -12,7 +12,7 @@ anyhow = { version = "1.0.105", features = ["backtrace"] }
 clap = { version = "4.6.10", features = ["cargo", "derive", "help"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 csv = "1.4"
-itertools = "0.15.0"
+itertools = "0.16.0"
 log = "0.4.35"
 ndarray = "0.17.2"
 nom = "8.0.0"
