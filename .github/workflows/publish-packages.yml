@@ -1,5 +1,5 @@
-# Publishes a release beyond GitHub's archives: .deb and .rpm packages, and
-# the AUR. (jj-release publishes to crates.io before it pushes the
+# Publishes a release beyond GitHub's archives: .deb and .rpm packages, the AUR,
+# and the Homebrew tap. (jj-release publishes to crates.io before it pushes the
 # tag.) Runs when the dist Release workflow finishes a tag build (its own
 # release, made with GITHUB_TOKEN, cannot trigger workflows), or by hand for an
 # existing tag: gh workflow run publish-packages.yml -f tag=vX.Y.Z
@@ -45,7 +45,7 @@ jobs:
           case "$tag" in v[0-9]*) ;; *) echo "::error::not a release tag: '$tag'"; exit 1 ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          # The AUR gets stable versions only.
+          # AUR and Homebrew get stable versions only.
           case "$tag" in *-*) pre=true ;; *) pre=false ;; esac
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
 
@@ -136,3 +136,62 @@ jobs:
           commit_message: Update to ${{ needs.setup.outputs.version }}
           ssh_keyscan_types: ed25519
           test: true
+
+  homebrew:
+    name: Homebrew tap
+    needs: setup
+    if: needs.setup.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    env:
+      TAP: TeddyHuang-00/homebrew-app
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Check for the tap token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::No HOMEBREW_TAP_TOKEN secret; skipping the Homebrew tap."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.ok == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          path: gq
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.ok == 'true'
+        with:
+          repository: ${{ env.TAP }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      # The tap tests the formula, adds its bottles, and merges it by itself.
+      - name: Open a pull request on the tap
+        if: steps.token.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          set -o pipefail
+          source_sha=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/$TAG.tar.gz" | sha256sum | cut -d' ' -f1)
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="gq-$VERSION" title="gq $VERSION"
+          # Already on the tap, with its bottles (e.g. a re-run after the merge).
+          if grep -qF "/$TAG.tar.gz" Formula/gq.rb; then echo "The tap already has gq $VERSION"; exit 0; fi
+          git checkout -q -B "$branch"
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA_SOURCE@/$source_sha/" \
+            ../gq/packaging/homebrew/gq.rb > Formula/gq.rb
+          git add Formula/gq.rb
+          # Already in an open pull request: leave it, so its bottles keep building.
+          if git fetch -q origin "$branch" 2>/dev/null && git diff --cached --quiet FETCH_HEAD -- Formula/gq.rb; then
+            echo "$branch already proposes this formula"; exit 0
+          fi
+          git commit -q -m "$title"
+          git push -q --force origin "$branch"
+          gh pr create --repo "$TAP" --head "$branch" --base main --title "$title" \
+            --body "Automated update from ${GITHUB_REPOSITORY}@$TAG." --label automerge \
+            || gh pr edit "$branch" --repo "$TAP" --add-label automerge
