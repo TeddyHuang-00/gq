@@ -1,5 +1,5 @@
 # Publishes a release beyond GitHub's archives: .deb and .rpm packages, the AUR,
-# and the Homebrew tap. (jj-release publishes to crates.io before it pushes the
+# and the Homebrew tap. (`just tag` publishes to crates.io before it pushes the
 # tag.) Runs when the dist Release workflow finishes a tag build (its own
 # release, made with GITHUB_TOKEN, cannot trigger workflows), or by hand for an
 # existing tag: gh workflow run publish-packages.yml -f tag=vX.Y.Z
