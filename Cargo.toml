@@ -8,15 +8,15 @@ authors = ["Nan Huang <teddyhuangnan@gmail.com>"]
 repository = "https://github.com/TeddyHuang-00/gq"
 
 [dependencies]
-anyhow = { version = "1.0.104", features = ["backtrace"] }
-clap = { version = "4.6.7", features = ["cargo", "derive", "help"] }
-clap_complete = { version = "4.6.11", features = ["unstable-dynamic"] }
+anyhow = { version = "1.0.105", features = ["backtrace"] }
+clap = { version = "4.6.10", features = ["cargo", "derive", "help"] }
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 csv = "1.4"
-itertools = "0.15.0"
+itertools = "0.16.0"
 log = "0.4.35"
 ndarray = "0.17.2"
 nom = "8.0.0"
-rustix = { version = "1.1.6", features = [
+rustix = { version = "1.1.7", features = [
     "event",
     "fs",
     "process",
@@ -26,22 +26,22 @@ rustix = { version = "1.1.6", features = [
     "termios",
     "time",
 ] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 shlex = "2.0.1"
 signal-hook = "0.4.6"
 simple_logger = { version = "5.2.0", features = ["stderr"] }
 tabled = { version = "0.22.0", features = ["ansi"] }
-toml = "1.2.1"
+toml = "1.2.3"
 unicode-width = "0.2.3"
 
 [build-dependencies]
-clap = { version = "4.6.7", features = ["cargo", "derive", "help"] }
-clap_complete = { version = "4.6.11", features = ["unstable-dynamic"] }
+clap = { version = "4.6.10", features = ["cargo", "derive", "help"] }
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 clap_mangen = "0.3.3"
 
 [dev-dependencies]
-rustix = { version = "1.1.6", features = ["process", "pty", "std"] }
+rustix = { version = "1.1.7", features = ["process", "pty", "std"] }
 
 [lints.clippy]
 # Comprehensive lints for larger projects
